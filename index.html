@@ -2891,8 +2891,14 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
         audioCtx = new (window.AudioContext || window.webkitAudioContext)();
 
         masterGain = audioCtx.createGain();
-        masterGain.gain.value = 0.9;
-        masterGain.connect(audioCtx.destination);
+        masterGain.gain.value = 0.84;
+        // Gentle peak control for the fuller six-string voicings.
+        if (audioCtx.createDynamicsCompressor) {
+          var limiter=audioCtx.createDynamicsCompressor();
+          limiter.threshold.value=-12; limiter.knee.value=12;
+          limiter.ratio.value=3; limiter.attack.value=0.005; limiter.release.value=0.16;
+          masterGain.connect(limiter); limiter.connect(audioCtx.destination);
+        } else masterGain.connect(audioCtx.destination);
 
         bassChannelGain = audioCtx.createGain();
         chordsChannelGain = audioCtx.createGain();
@@ -2906,6 +2912,22 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
 
         bassChannelGain.connect(masterGain);
         chordsChannelGain.connect(masterGain);
+        // A quiet short stereo room, not a prerecorded music asset.
+        try {
+          var room = audioCtx.createConvolver(), wet=audioCtx.createGain();
+          var length=Math.floor(audioCtx.sampleRate*0.32);
+          var impulse=audioCtx.createBuffer(2,length,audioCtx.sampleRate);
+          var seed=97531;
+          for(var ch=0;ch<2;ch++){
+            var data=impulse.getChannelData(ch);
+            for(var i=Math.floor(audioCtx.sampleRate*0.013);i<length;i++){
+              seed=(Math.imul(seed,1664525)+1013904223)|0;
+              data[i]=((seed>>>0)/4294967296*2-1)*Math.pow(1-i/length,4);
+            }
+          }
+          room.buffer=impulse; wet.gain.value=0.10;
+          chordsChannelGain.connect(room);room.connect(wet);wet.connect(masterGain);
+        } catch(e) {}
         drumsChannelGain.connect(masterGain);
         clickChannelGain.connect(masterGain);
 
@@ -3065,7 +3087,7 @@ function loadBassSamples(ctx) {
       src.buffer = bassSampleBuffers.get(pick.def.midi);
       src.playbackRate.value = Math.pow(2, (midi - pick.def.midi) / 12);
 
-      var noteDuration = Math.max(0.09, duration || 0.45);
+      var noteDuration = Math.max(expression?0.04:0.09, duration || 0.45);
       var fadeTime = Math.min(0.055, noteDuration * 0.22);
       var fadeStart = when + Math.max(0.05, noteDuration - fadeTime);
       var stopAt = when + noteDuration + 0.015;
@@ -3238,7 +3260,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       return best;
     }
 
-    function playSampledTone(ctx,midi,when,volume,targetArray,duration) {
+    function playSampledTone(ctx,midi,when,volume,targetArray,duration,expression) {
       var pick=nearestGuitarSample(midi);
       if (!pick) return false;
 
@@ -3248,7 +3270,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
 
       // Gate the recorded guitar so one harmony does not ring into the next.
       // Keep a short natural body, then use a 50 ms release.
-      var noteDuration = Math.max(0.09, duration || 0.45);
+      var noteDuration = Math.max(expression?0.04:0.09, duration || 0.45);
       var fadeTime = Math.min(0.05, noteDuration * 0.25);
       var fadeStart = when + Math.max(0.04, noteDuration - fadeTime);
       var stopAt = when + noteDuration + 0.012;
@@ -3258,8 +3280,23 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       gain.gain.setValueAtTime(volume, fadeStart);
       gain.gain.linearRampToValueAtTime(0.0001, when + noteDuration);
 
-      src.connect(gain);
-      gain.connect(audioOutputForRole("chords", ctx));
+      // Subtle changes in attack brightness and string position, not pitch.
+      // The existing individual note recordings remain the source.
+      var output=audioOutputForRole("chords",ctx);
+      var tail=gain;
+      if(expression){
+        var tone=ctx.createBiquadFilter();
+        tone.type="lowpass";
+        tone.frequency.value=Math.min(ctx.sampleRate*0.45, 4800+expression.velocity*2400);
+        tone.Q.value=0.55;
+        src.connect(tone);tone.connect(gain);
+        if(ctx.createStereoPanner){
+          var pan=ctx.createStereoPanner();
+          pan.pan.value=Math.max(-0.18,Math.min(0.18,(expression.string-2.5)*0.045));
+          gain.connect(pan);tail=pan;
+        }
+      } else src.connect(gain);
+      tail.connect(output);
       src.start(when);
       try { src.stop(stopAt); } catch(e) {}
 
@@ -3302,7 +3339,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       svg.appendChild(el); return el;
     }
 
-    function playSingleTone(ctx, midi, duration, targetArray, startWhen, role) {
+    function playSingleTone(ctx, midi, duration, targetArray, startWhen, role, expression) {
       var now = startWhen || ctx.currentTime;
       var noteRole = role || "arp";
 
@@ -3310,7 +3347,8 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       // Chord/arp guitar voices use recorded guitar samples when available (local first, web fallback second).
       if (selectedInstrument() === "sampled" && noteRole !== "metro" && noteRole !== "bass") {
         var sampleVol = noteRole === "chord" ? 0.16 : 0.18;
-        if (playSampledTone(ctx,midi,now,sampleVol,targetArray,duration)) return;
+        if(expression)sampleVol*=expression.velocity;
+        if (playSampledTone(ctx,midi,now,sampleVol,targetArray,duration,expression)) return;
         // If samples are unavailable, fall through to the original synth.
       }
 
@@ -3336,6 +3374,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       if (noteRole === "chord") { peak = 0.17; sustain = 0.02; }
       if (noteRole === "bass") { peak = 0.14; sustain = 0.045; }
       if (noteRole === "metro") { peak = 0.05; sustain = 0.015; }
+      if(expression)peak*=expression.velocity;
 
       gain.gain.setValueAtTime(0.0001, now);
       gain.gain.linearRampToValueAtTime(peak, now + 0.004);
@@ -5604,6 +5643,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
         chordAuditionTimer = null;
       }
       chordAuditionRunning = false;
+      resetGuitarPerformance("audition");
       chordAuditionInfo = null;
       chordAuditionPendingInfo = null;
       chordAuditionChordKey = null;
@@ -5651,6 +5691,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     function scheduleAuditionGuitarBeat(ctx, when, beatNumber, beatSeconds) {
       if (!chordAuditionInfo) return;
       var events = selectedGuitarPatternEvents();
+      var profile=guitarProfile(), voicing=guitarVoicing(chordAuditionInfo,profile,"audition");
       var beatsForChord = meterPulsesPerMeasure();
       var beatInChord = ((beatNumber % beatsForChord) + beatsForChord) % beatsForChord;
 
@@ -5666,12 +5707,12 @@ function fetchAndDecodePercussionSample(ctx, urls) {
 
           if (kind === "C") {
             var chordDur = Math.max(0.07, Math.min(beatSeconds * 0.50, remaining - 0.065));
-            renderGuitarChordEvent(ctx, chordAuditionInfo.midiNotes, chordDur, noteWhen);
+            renderGuitarChordEvent(ctx,voicing,chordDur,noteWhen,guitarEventPerformance(profile,beatNumber,fraction,chordDur,beatSeconds));
           } else if (kind.charAt(0) === "A") {
             var a = parseInt(kind.slice(1),10);
             a = Math.max(0,Math.min(chordAuditionInfo.midiNotes.length-1,isFinite(a)?a:0));
             var arpDur = Math.max(0.07, Math.min(beatSeconds * 0.42, remaining - 0.025));
-            renderGuitarArpEvent(ctx, chordAuditionInfo.midiNotes[a], arpDur, noteWhen);
+            renderGuitarArpEvent(ctx,voicing.arp[a],arpDur,noteWhen,guitarEventPerformance(profile,beatNumber,fraction,arpDur,beatSeconds));
           }
         }
       }
@@ -7168,23 +7209,184 @@ function renderBrowserGrid() {
       );
     }
 
-    function renderGuitarChordEvent(ctx, midiNotes, duration, when) {
-      for (var n=0; n<midiNotes.length; n++) {
-        playSingleTone(
-          ctx,
-          midiNotes[n],
-          duration,
-          progressionOscillators,
-          when + n * 0.018,
-          "chord"
-        );
+    // ---------- Circle acoustic guitar performance engine (stage 1) ----------
+    // Audio-only: harmonic MIDI, chord notation, song data and transport clocks
+    // are never rewritten. Standard tuning, one note per string.
+    var GUITAR_OPEN_STRINGS = [40,45,50,55,59,64];
+    var guitarCandidateCache = new Map();
+    var guitarPerformanceState = {transport:null,audition:null};
+    function guitarPC(n){return ((n%12)+12)%12;}
+    function resetGuitarPerformance(scope){if(guitarPerformanceState)guitarPerformanceState[scope]=null;}
+    function guitarProfile(){
+      var s=document.getElementById("guitarPatternSelect");
+      var opt=selectedOptionFor(s);
+      var label=opt?opt.textContent.trim():"";
+      var group=opt&&opt.parentElement?opt.parentElement.label||"":"";
+      var style=/bossa|samba|jazz|swing|charleston|shell|four.to.bar|walking|fingerpick|neo.soul|ballad/i.test(label)||/Jazz|Fingerstyle/.test(group)?"pluck":
+        /funk|reggae|motown/i.test(label)||group==="Funk"?"chop":
+        /rasgueo|rumba|tango/i.test(label)||group==="Flamenco"?"flamenco":"strum";
+      return {style:style,bass:!!document.getElementById("bassToggle")?.checked};
+    }
+    function guitarShapeCandidates(notes, slashPC, rootPC, profile){
+      var required={};
+      Array.from(new Set(notes)).forEach(function(m){var p=guitarPC(m);required[p]=(required[p]||0)+1;});
+      if(slashPC!==null&&!required[slashPC])required[slashPC]=1;
+      var count=Object.values(required).reduce(function(a,b){return a+b;},0);
+      var target=Math.min(6,Math.max(count,profile.style==="pluck"||profile.style==="chop"||profile.bass?4:5));
+      var cacheKey=JSON.stringify([required,slashPC,rootPC,profile.style,profile.bass]);
+      if(guitarCandidateCache.has(cacheKey))return guitarCandidateCache.get(cacheKey);
+      var results=[], seen=new Set();
+      if(count<=6&&count>0){
+        for(var base=1;base<=12;base++){
+          var options=GUITAR_OPEN_STRINGS.map(function(open){
+            var xs=[null];
+            if(required[guitarPC(open)])xs.push({midi:open,fret:0});
+            for(var f=base;f<=Math.min(15,base+3);f++){
+              if(required[guitarPC(open+f)])xs.push({midi:open+f,fret:f});
+            }
+            return xs;
+          });
+          function visit(string,shape){
+            if(string<6){
+              options[string].forEach(function(x){shape.push(x);visit(string+1,shape);shape.pop();});
+              return;
+            }
+            var active=[], byPC={};
+            for(var j=0;j<6;j++)if(shape[j]){
+              var x=shape[j],p=guitarPC(x.midi);
+              (byPC[p]||(byPC[p]=new Set())).add(x.midi);
+              active.push({string:j,midi:x.midi,fret:x.fret});
+            }
+            if(active.length<count||active.length>target+1||active.length<Math.min(3,count))return;
+            if(Object.keys(required).some(function(p){return !byPC[p]||byPC[p].size<required[p];}))return;
+            var ordered=active.slice().sort(function(a,b){return a.midi-b.midi;});
+            var low=ordered[0].midi, high=ordered[ordered.length-1].midi;
+            if(slashPC!==null&&guitarPC(low)!==slashPC)return;
+            if(!profile.bass&&slashPC===null&&required[rootPC]&&guitarPC(low)!==rootPC)return;
+            // At most four fretting fingers; a straight low-fret barre may
+            // cover several strings, provided no intervening string is open.
+            var fretted=active.filter(function(n){return n.fret>0;});
+            var minF=fretted.length?Math.min.apply(null,fretted.map(function(n){return n.fret;})):0;
+            var barre=fretted.filter(function(n){return n.fret===minF;});
+            var canBarre=barre.length>1&&!active.some(function(n){
+              return n.fret===0&&n.string>barre[0].string&&n.string<barre[barre.length-1].string;
+            });
+            if(fretted.length-(canBarre?barre.length-1:0)>4)return;
+            var key=shape.map(function(n){return n?n.fret:"x";}).join(",");
+            if(seen.has(key))return;
+            seen.add(key);
+            var gaps=active[active.length-1].string-active[0].string+1-active.length;
+            var score=Math.abs(active.length-target)*3 + (high-low<12?2:0)
+              + Math.max(0,48-low)*(profile.bass?0.55:0.12)
+              + Math.max(0,high-77)*0.45 + minF*0.15
+              + (guitarPC(low)===rootPC?0:0.55)
+              + (profile.style==="pluck"?0.25:1.2)*gaps
+              + Math.abs((low+high)/2-(profile.bass?62:58))*0.16
+              + (high-low>27?(high-low-27)*0.18:0);
+            // Prefer evenly spaced voices, not clusters of repeated unisons.
+            for(var k=1;k<ordered.length;k++){
+              var d=ordered[k].midi-ordered[k-1].midi;
+              score+=d===0?3:d===1&&ordered[k].midi<60?1.5:0;
+            }
+            results.push({notes:active,score:score});
+          }
+          visit(0,[]);
+        }
+      }
+      results.sort(function(a,b){return a.score-b.score;});
+      // Bound memory and keep alternatives for voice leading.
+      results=results.slice(0,48);
+      if(guitarCandidateCache.size>=160)guitarCandidateCache.delete(guitarCandidateCache.keys().next().value);
+      guitarCandidateCache.set(cacheKey,results);
+      return results;
+    }
+    function guitarVoicing(info,profile,scope){
+      var source=info.midiNotes;
+      var root=info.pitchClass==null?guitarPC(source[0]):guitarPC(info.pitchClass);
+      var slashPC=info.builderBassInterval!=null?guitarPC(root+info.builderBassInterval):
+        info.songSlashBass&&PC_MAP[info.songSlashBass]!=null?PC_MAP[info.songSlashBass]:null;
+      var key=JSON.stringify([source,root,slashPC,profile]);
+      var previous=guitarPerformanceState[scope];
+      if(previous&&previous.key===key)return previous;
+      var choices=guitarShapeCandidates(source,slashPC,root,profile);
+      var best=null,bestScore=Infinity;
+      choices.forEach(function(c){
+        var score=c.score;
+        var rootNotes=c.notes.filter(function(n){return guitarPC(n.midi)===root;});
+        if(rootNotes.length){
+          var lowRoot=Math.min.apply(null,rootNotes.map(function(n){return n.midi;}));
+          source.forEach(function(m){
+            var interval=m-(60+root);
+            if(interval>=12 && !c.notes.some(function(n){
+              return guitarPC(n.midi)===guitarPC(m)&&n.midi-lowRoot>=12;
+            }))score+=2.4;
+          });
+        }
+        if(previous&&previous.physical){
+          var movement=0;
+          c.notes.forEach(function(n){
+            var same=previous.notes.find(function(p){return p.string===n.string;});
+            if(same)movement+=Math.min(12,Math.abs(same.midi-n.midi));
+            else movement+=3;
+          });
+          score+=movement*0.32;
+        }
+        if(score<bestScore){best=c;bestScore=score;}
+      });
+      // Arbitrary builder tone collections can exceed six strings or be
+      // impossible to fret. Keep every requested note in an ensemble voicing
+      // instead of silently removing altered/extended tones.
+      var voiced=best?best.notes:source.map(function(m,i){return {midi:m-12,string:i,fret:null};});
+      if(!best&&slashPC!==null){
+        var lowest=Math.min.apply(null,voiced.map(function(n){return n.midi;}));
+        if(guitarPC(lowest)!==slashPC){
+          var bass=lowest-1;
+          while(guitarPC(bass)!==slashPC)bass--;
+          voiced.unshift({midi:bass,string:-1,fret:null});
+        }
+      }
+      var ordered=voiced.slice().sort(function(a,b){return a.midi-b.midi;});
+      // Preserve the semantic A0/A1/A2 arpeggio pattern, even in an inversion.
+      var arp=source.map(function(m){
+        var hits=ordered.filter(function(n){return guitarPC(n.midi)===guitarPC(m);});
+        var occurrence=source.filter(function(p){return p<m&&guitarPC(p)===guitarPC(m);}).length;
+        if(hits.length)return hits[Math.min(occurrence,hits.length-1)];
+        return {midi:m-12,string:0};
+      });
+      var result={key:key,notes:voiced,arp:arp,physical:!!best};
+      guitarPerformanceState[scope]=result;
+      return result;
+    }
+    function guitarEventPerformance(profile,beatNumber,fraction,duration,beatSeconds){
+      var up=fraction>=0.36&&fraction<0.9;
+      var pluck=profile.style==="pluck";
+      var chop=profile.style==="chop";
+      var flamenco=profile.style==="flamenco";
+      var strong=beatNumber%meterPulsesPerMeasure()===0&&fraction<0.1;
+      var accent=(strong?1.10:up?0.84:1.0)*(0.94+Math.random()*0.12);
+      return {up:!pluck&&up,spread:pluck?0.007:chop?0.016:flamenco?0.048:0.035,
+        duration:chop?Math.min(duration,beatSeconds*0.22):duration,
+        velocity:accent,style:profile.style,delay:Math.min(0.008,beatSeconds*0.018)*Math.random()};
+    }
+
+    function renderGuitarChordEvent(ctx, voicing, duration, when, performance) {
+      var notes=voicing.notes.slice();
+      if(performance.up)notes.reverse();
+      var count=notes.length;
+      var spread=Math.min(performance.spread,performance.duration*0.28);
+      var level=Math.sqrt(3/Math.max(3,count));
+      for(var n=0;n<count;n++){
+        var offset=performance.delay+spread*n/Math.max(1,count-1);
+        var velocity=performance.velocity*level*(0.93+Math.random()*0.14)*
+          (n===0?1.06:0.93);
+        playSingleTone(ctx,notes[n].midi,Math.max(0.04,performance.duration-offset),
+          progressionOscillators,when+offset,"chord",{velocity:velocity,string:notes[n].string});
       }
     }
 
-    function renderGuitarArpEvent(ctx, midi, duration, when) {
-      playSingleTone(
-        ctx, midi, duration, progressionOscillators, when, "arp"
-      );
+    function renderGuitarArpEvent(ctx, note, duration, when, performance) {
+      playSingleTone(ctx,note.midi,Math.max(0.04,duration-performance.delay),progressionOscillators,
+        when+performance.delay,"arp",{velocity:performance.velocity*(0.93+Math.random()*0.14),string:note.string});
     }
 
     // ---------- Continuous master transport ----------
@@ -8363,6 +8565,7 @@ function renderBrowserGrid() {
       var info = progressionChordInfo(getSelectedProgression(), position.chordIndex);
       if (!info || !info.midiNotes || !info.midiNotes.length) return;
 
+      var profile=guitarProfile(), voicing=guitarVoicing(info,profile,"transport");
       // C@... and A0/A1/A2@... events repeat every four beats WITHIN
       // the current chord. Fractional positions are scheduled directly
       // against this transport beat's exact AudioContext time.
@@ -8390,9 +8593,10 @@ function renderBrowserGrid() {
 
             renderGuitarChordEvent(
               ctx,
-              info.midiNotes,
+              voicing,
               chordDur,
-              noteWhen
+              noteWhen,
+              guitarEventPerformance(profile,beatNumber,fraction,chordDur,beatSeconds)
             );
           } else if (kind.charAt(0) === "A") {
             var a = parseInt(kind.slice(1),10);
@@ -8407,9 +8611,10 @@ function renderBrowserGrid() {
 
             renderGuitarArpEvent(
               ctx,
-              info.midiNotes[a],
+              voicing.arp[a],
               arpDur,
-              noteWhen
+              noteWhen,
+              guitarEventPerformance(profile,beatNumber,fraction,arpDur,beatSeconds)
             );
           }
         }
@@ -8581,6 +8786,7 @@ function renderBrowserGrid() {
       if (!ctx) ctx = getAudioCtx();
 
       resetHarmonyHold();
+      resetGuitarPerformance("transport");
       transportRunning = true;
       transportBeatNumber = 0;
       transportVisualBeats = [];
