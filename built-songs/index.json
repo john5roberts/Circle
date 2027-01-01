@@ -1,3 +1,9 @@
 {
-  "songs": []
+  "songs": [
+    {
+      "id": "test-171a1fe1",
+      "title": "Test",
+      "file": "test-171a1fe1.json"
+    }
+  ]
 }
