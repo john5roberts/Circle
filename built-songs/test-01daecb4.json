@@ -1,0 +1,514 @@
+{
+  "format": "circle-built-song",
+  "version": 1,
+  "id": "test-01daecb4",
+  "title": "Test",
+  "sections": [
+    {
+      "keyPc": 9,
+      "keyName": "A",
+      "keyMinor": false,
+      "modalCenter": 0,
+      "ordinal": 1,
+      "chords": [
+        {
+          "root": 0,
+          "quality": "",
+          "note": "A",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "A",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "A",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "A",
+          "interval": "1"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "F♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "F♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "F♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "F♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "D",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "D",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "D",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "D",
+          "interval": "4"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "E",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "E",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "E",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "E",
+          "interval": "5"
+        }
+      ],
+      "incoming": []
+    },
+    {
+      "keyPc": 11,
+      "keyName": "B",
+      "keyMinor": false,
+      "modalCenter": 0,
+      "ordinal": 2,
+      "chords": [
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "B",
+          "interval": "1"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "G♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "G♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "G♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "G♯m",
+          "interval": "6m"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "E",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "E",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "E",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "E",
+          "interval": "4"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "F♯",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "F♯",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "F♯",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "F♯",
+          "interval": "5"
+        }
+      ],
+      "incoming": [
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "C♯m",
+          "interval": "2m"
+        },
+        {
+          "root": 7,
+          "quality": "⁷",
+          "note": "F♯⁷",
+          "interval": "5⁷"
+        }
+      ]
+    },
+    {
+      "keyPc": 1,
+      "keyName": "D♭",
+      "keyMinor": false,
+      "modalCenter": 0,
+      "ordinal": 3,
+      "chords": [
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "D♭",
+          "interval": "1"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "B♭m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "B♭m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "B♭m",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "B♭m",
+          "interval": "6m"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "G♭",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "G♭",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "G♭",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "G♭",
+          "interval": "4"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "A♭",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "A♭",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "A♭",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "A♭",
+          "interval": "5"
+        }
+      ],
+      "incoming": [
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "E♭m",
+          "interval": "2m"
+        },
+        {
+          "root": 7,
+          "quality": "⁷",
+          "note": "A♭⁷",
+          "interval": "5⁷"
+        }
+      ]
+    },
+    {
+      "keyPc": 0,
+      "keyName": "C",
+      "keyMinor": false,
+      "modalCenter": 0,
+      "ordinal": 4,
+      "chords": [
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "C",
+          "interval": "1"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Am",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Am",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Am",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Am",
+          "interval": "6m"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "F",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "F",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "F",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "F",
+          "interval": "4"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "G",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "G",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "G",
+          "interval": "5"
+        },
+        {
+          "root": 7,
+          "quality": "",
+          "note": "G",
+          "interval": "5"
+        }
+      ],
+      "incoming": [
+        {
+          "root": 2,
+          "quality": "m7",
+          "note": "Dm7",
+          "interval": "2m7"
+        },
+        {
+          "root": 7,
+          "quality": "⁷",
+          "note": "G⁷",
+          "interval": "5⁷"
+        }
+      ]
+    }
+  ],
+  "settings": {
+    "tempo": "100",
+    "guitar": "Swing comp",
+    "bass": "Folk two-feel",
+    "drums": "Folk quarters",
+    "notation": "letters"
+  }
+}
