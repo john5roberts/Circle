@@ -2387,6 +2387,54 @@ html[data-circle-theme="grayscale"] #wheel .label { stroke:transparent; }
 html[data-circle-theme="grayscale"] #wheel .gray-inner-harmony-border { display:inline; }
 #wheel .gray-inner-harmony-border { display:none; }
 html[data-circle-theme="grayscale"] #wheel .color-inner-harmony-border { display:none; }
+
+/* Playback-only beat rail. The stopped/editing strip keeps its original geometry. */
+.progression-strip.beat-countdown {
+  width:100%; min-width:0; height:54px; min-height:54px; overflow:hidden;
+  display:flex; flex-wrap:nowrap; align-items:center; gap:4px; touch-action:manipulation;
+}
+.progression-strip.beat-countdown .prog-chip {
+  flex:0 0 max(64px,calc((100% - 12px) / 4)); height:52px; min-width:0;
+  box-sizing:border-box; transform:none; transition:filter .08s,box-shadow .08s;
+}
+.progression-strip.beat-countdown .prog-chip.song-wide {
+  flex-basis:max(82px,calc((100% - 12px) / 4 + 18px))!important;
+}
+.progression-strip.beat-countdown .prog-chip.active {
+  transform:none; box-shadow:inset 0 0 0 1px currentColor;
+}
+html[data-circle-theme="grayscale"] .progression-strip.beat-countdown .prog-chip.active {
+  box-shadow:inset 0 0 0 2px var(--gray-line),inset 0 0 0 4px var(--circle-selection-halo);
+}
+.progression-strip.beat-countdown .countdown-slash {
+  flex:0 0 10px; width:10px; text-align:center; align-self:center;
+  font-size:20px; font-weight:700; line-height:1; color:var(--circle-paint-d8dcdf,#d8dcdf);
+  user-select:none; pointer-events:none;
+}
+.progression-strip.beat-countdown .countdown-extra {
+  flex:0 0 44px; width:44px; text-align:center; align-self:center;
+  font-size:12px; font-weight:750; color:var(--circle-paint-d8dcdf,#d8dcdf);
+  white-space:nowrap; pointer-events:none;
+}
+.progression-strip.beat-countdown .progression-section-marker { align-self:center; height:50px; }
+.progression-strip.beat-countdown .countdown-chord.countdown-held { border-style:dashed; }
+.progression-strip.beat-countdown .prog-chip.countdown-exit-ghost {
+  position:absolute; margin:0; flex:none!important; pointer-events:none!important;
+  z-index:1; transition:none; box-shadow:none; transform:none;
+}
+.progression-strip.beat-countdown .countdown-chord::after {
+  content:""; position:absolute; inset:1px; border-radius:inherit; pointer-events:none;
+  border:2px solid currentColor; opacity:0;
+}
+html[data-circle-theme="grayscale"] .progression-strip.beat-countdown .countdown-chord::after {
+  border-color:#4a4a4a;
+}
+.progression-strip.beat-countdown .countdown-chord.countdown-held::after { border-style:dashed; }
+.progression-strip.beat-countdown .countdown-chord.countdown-pulse::after { animation:countdownBeatFlash .22s ease-out; }
+@keyframes countdownBeatFlash { from { opacity:1; border-width:4px; } to { opacity:0; border-width:2px; } }
+@media(prefers-reduced-motion:reduce) {
+  .progression-strip.beat-countdown .countdown-chord.countdown-pulse::after { animation-duration:.1s; }
+}
 </style>
 <script id="circle-theme-restore">
 (function(){
@@ -6933,7 +6981,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       // forward, scrollLeft is rebased against the same ABSOLUTE cycle, so no
       // visible chord jumps when the final beat passes the return marker.
       requestAnimationFrame(function(){
-        if (!host.isConnected) return;
+        if (!host.isConnected || host.classList.contains("beat-countdown")) return;
         var maxScroll = Math.max(0, host.scrollWidth - host.clientWidth);
         if (!progressionPlaying) {
           host.scrollLeft = sameSelection ? Math.min(options.restoredScrollLeft || 0, maxScroll) : 0;
@@ -6986,7 +7034,236 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       marker.setAttribute("aria-label","Key "+key.ordinal+"° "+key.parentName+(key.modalCenter===9?", relative minor center":""));
       host.appendChild(marker);
     }
-    function renderProgressionStrip(activeIndex, cueIndex, cueLit, phrasePass) {
+    function populateProgressionChip(chip,prog,i,mode) {
+      var d=prog.degrees[i], songStep=(prog.isSong&&prog.steps)?prog.steps[i]:null;
+          var quality=document.createElement("div");
+          quality.className="chord-quality";
+          quality.textContent=songStep ? songQualityLabel(songStep) :
+            ((function(info){return info && info.extensionLabel ? info.extensionLabel : "";})(chordInfoForDegree(selectedMajor,d)));
+          chip.appendChild(quality);
+
+          var roman=document.createElement("div");
+          roman.textContent = songStep
+            ? songMiddleLabel(songStep, chordLetterView)
+            : ((chordLetterView)
+                ? chordNameForDegree(d)
+                : ((sharedChordNotation==='arabic'||mode!=='ionian')
+                    ? sharedNotationLabel(romanLabelForChordRelativeToParent(d, mode))
+                    : sharedNotationLabel(qualityAwareProgressionRomanLabel(d))));
+          if(songStep?.info?.builderLabels && roman.textContent.length>7){roman.style.fontSize=roman.textContent.length>13?"10px":"12px";roman.style.overflowWrap="anywhere";}
+          chip.appendChild(roman);
+
+          var triadIntervals = songStep ? songIntervalDisplay(songStep) : triadIntervalDisplayForDegree(d,mode);
+          if (triadIntervals.length) {
+            var intervalRow = document.createElement("div");
+            intervalRow.className = "triad-intervals";
+            triadIntervals.forEach(function(item, idx){
+              var interval = document.createElement("span");
+              interval.className = "triad-interval " + (item.diatonic ? "diatonic" : "nondiatonic");
+              interval.textContent = item.label;
+              intervalRow.appendChild(interval);
+              if (idx < triadIntervals.length - 1) {
+                var spacer = document.createElement("span");
+                spacer.className = "triad-interval-space";
+                spacer.textContent = " ";
+                intervalRow.appendChild(spacer);
+              }
+            });
+            chip.appendChild(intervalRow);
+          }
+    }
+
+    function countdownBeatCount(prog,index) {
+      var n=parseInt(prog.beats[index],10);
+      return Number.isFinite(n)&&n>=1?n:1;
+    }
+    function countdownTokens(prog,position,width,held) {
+      var result=[],length=prog.degrees.length;
+      if(!length||!position)return result;
+      var start=position.chordStartBeat;
+      var current=position.chordIndex;
+      var beatInChord=position.beatInChord;
+      var tileWidth=Math.max(64,(width-12)/4);
+      var currentStep=prog.isSong&&prog.steps?prog.steps[current]:null;
+      if(currentStep?.info?.midiNotes?.length>5)tileWidth+=18;
+      // Normally every beat has its own slash. For exceptionally long holds,
+      // reserve a compact, exact count for any slashes that physically cannot fit.
+      var maxCurrentSlashes=Math.max(1,Math.floor((width-tileWidth-8)/14));
+      var remainingSlots=Math.max(24,Math.ceil(width/14)+12);
+      // Render a little beyond the viewport so already-mounted future tokens
+      // can slide in as beats expire, including at the end of a loop.
+      for(var offset=0;offset<Math.min(remainingSlots,32)&&result.length<remainingSlots;offset++){
+        var index=(current+offset)%length;
+        var count=offset===0?position.beatsForChord:countdownBeatCount(prog,index);
+        var step=prog.isSong&&prog.steps?prog.steps[index]:null;
+        if(offset>0){
+          if(index===0){
+            if(prog.isBuilder&&prog.trailingKeyMarkers)prog.trailingKeyMarkers.forEach(function(key,k){
+              result.push({id:'trailing:'+start+':'+k,type:'key',key:key});
+            });
+            if(!prog.isSong)result.push({id:'return:'+start,type:'return'});
+          }
+          if(step?.keyMarkersBefore)step.keyMarkersBefore.forEach(function(key,k){
+            result.push({id:'key:'+start+':'+k,type:'key',key:key});
+          });
+          if(step?.sectionBefore)result.push({id:'section:'+start,type:'section',section:step.sectionBefore});
+        }
+        result.push({id:'chord:'+start,type:'chord',index:index,current:offset===0,held:offset===0&&held,
+          remaining:offset===0?count-beatInChord:count});
+        var elapsed=offset===0?beatInChord:0;
+        var slashes=Math.max(0,count-elapsed-1);
+        var visible=slashes;
+        if(offset===0&&slashes>maxCurrentSlashes){
+          visible=Math.max(0,Math.floor((width-tileWidth-54)/14));
+        }else if(offset>0)visible=Math.min(slashes,Math.max(0,remainingSlots-result.length));
+        for(var j=1;j<=visible;j++)result.push({id:'slash:'+(start+elapsed+j),type:'slash'});
+        if(offset===0&&visible<slashes)result.push({id:'extra:'+start,type:'extra',count:slashes-visible});
+        if(offset>0&&visible<slashes)break;
+        start+=count;
+      }
+      return result;
+    }
+    function makeCountdownToken(token,prog,mode) {
+      var node;
+      if(token.type==='chord'){
+        node=document.createElement('div');
+        node.className='prog-chip countdown-chord '+(progressionStepIsDiatonic(prog,token.index,mode)?'in-key':'out-key');
+        node.dataset.stepIndex=String(token.index);
+        var step=prog.isSong&&prog.steps?prog.steps[token.index]:null;
+        if(step?.info?.midiNotes?.length>5)node.classList.add('song-wide');
+        populateProgressionChip(node,prog,token.index,mode);
+        node.addEventListener('click',function(ev){
+          if(!node.classList.contains('active'))return;
+          ev.stopPropagation();toggleHarmonyHoldForCurrentChord();
+        });
+      }else if(token.type==='slash'||token.type==='extra'){
+        node=document.createElement('span');
+        node.className=token.type==='slash'?'countdown-slash':'countdown-extra';
+        node.textContent=token.type==='slash'?'/':'+'+token.count;
+        node.setAttribute('aria-label',token.type==='slash'?'One additional beat':token.count+' additional beats');
+      }else if(token.type==='key'){
+        // Reuse the same explicit key-change notation as the editor rail.
+        var fragment=document.createDocumentFragment();
+        appendBuilderKeyMarker(fragment,token.key);
+        node=fragment.firstChild;
+      }else{
+        node=document.createElement('div');
+        node.className='progression-section-marker'+(token.type==='return'?' progression-return-marker':'');
+        var label=document.createElement('span');
+        label.textContent=token.type==='return'?'return':songSectionDisplayName(token.section);
+        node.appendChild(label);
+        if(token.type==='return')node.setAttribute('aria-label','return to start of progression');
+      }
+      node.dataset.countdownId=token.id;
+      return node;
+    }
+    function countdownSlideDuration(beatSeconds,elapsedSeconds) {
+      var seconds=Number.isFinite(beatSeconds)&&beatSeconds>0?beatSeconds:0.6;
+      var elapsed=Number.isFinite(elapsedSeconds)?Math.max(0,elapsedSeconds):0;
+      return Math.max(0,Math.round((seconds*0.5-elapsed)*1000));
+    }
+    function renderBeatCountdown(host,prog,mode,position,beatNumber,timing) {
+      if(!position||!prog.degrees.length)return;
+      var first=!host.classList.contains('beat-countdown');
+      var shell=host.closest('.progression-strip-shell');
+      var oldNodes=new Map(),oldLeft=new Map();
+      var oldActive=null,oldActiveRect=null;
+      // Retiring tiles are visual-only and must never enter the keyed rail.
+      host.querySelectorAll('.countdown-exit-ghost').forEach(function(node){node.remove();});
+      if(first){
+        host.replaceChildren();
+        host.classList.remove('long-strip','loop-rail','editing-session','blank-view');
+        host.classList.add('beat-countdown');
+        host.dataset.loopSignature='';
+        host.dataset.countdownBeat='';
+        host.dataset.countdownSelection='';
+        host.onclick=null;host.removeAttribute('role');
+        host.setAttribute('aria-label','Playing progression: chord and remaining beats');
+        if(shell)shell.classList.remove('following');
+      }
+      var selection=[progressionSessionEditKey(),sharedChordNotation,modeReferenceView,prog.degrees.join('~'),prog.beats.join('~')].join('|');
+      if(host.dataset.countdownSelection!==selection){
+        host.replaceChildren();host.dataset.countdownSelection=selection;
+      }
+      Array.from(host.children).forEach(function(node){
+        oldNodes.set(node.dataset.countdownId,node);
+        var rect=node.getBoundingClientRect();
+        oldLeft.set(node.dataset.countdownId,rect.left);
+        if(node.classList.contains('active')){oldActive=node;oldActiveRect=rect;}
+        if(node._countdownShift){node._countdownShift.cancel();node._countdownShift=null;}
+      });
+      var held=harmonyHoldAppliesToBeat(beatNumber);
+      var tokens=countdownTokens(prog,position,host.clientWidth||340,held);
+      var wanted=new Set(tokens.map(function(t){return t.id;}));
+      oldNodes.forEach(function(node,id){if(!wanted.has(id))node.remove();});
+      var currentNode=null;
+      var cursor=host.firstChild;
+      // Keep existing DOM nodes and rearrange only when necessary; never rebuild
+      // the chord rail just before the next chord arrives.
+      tokens.forEach(function(token){
+        var node=oldNodes.get(token.id)||makeCountdownToken(token,prog,mode);
+        if(node!==cursor)host.insertBefore(node,cursor);
+        cursor=node.nextSibling;
+        if(token.type==='chord'){
+          node.classList.toggle('active',token.current);
+          node.classList.toggle('hold-target',token.current);
+          node.classList.toggle('countdown-held',token.held);
+          if(token.current){
+            currentNode=node;node.setAttribute('role','button');
+            node.setAttribute('aria-label',(harmonyHoldActive?'Release chord hold':'Hold current chord')+', '+token.remaining+' beat'+(token.remaining===1?'':'s')+' remaining');
+          }else{node.removeAttribute('role');node.removeAttribute('aria-label');node.classList.remove('countdown-pulse');}
+        }else if(token.type==='extra'){
+          node.textContent='+'+token.count;node.setAttribute('aria-label',token.count+' additional beats');
+        }
+      });
+      host.scrollLeft=0;
+      // Keep upcoming tokens painted, including partially visible chords.
+      // The rail's overflow:hidden clips their actual animated positions,
+      // so a token enters continuously rather than popping in when it fits.
+      var reduce=typeof matchMedia==='function'&&matchMedia('(prefers-reduced-motion: reduce)').matches;
+      var beatTiming=timing||transportVisualBeats.find(function(b){return b.beatNumber===beatNumber;});
+      var beatSeconds=beatTiming?.beatSeconds||getTransportBeatSeconds();
+      var elapsed=beatTiming&&audioCtx?audioCtx.currentTime-beatTiming.time:0;
+      var slideMs=countdownSlideDuration(beatSeconds,elapsed);
+      var currentShift=0;
+      Array.from(host.children).forEach(function(node){
+        var rect=node.getBoundingClientRect(), id=node.dataset.countdownId;
+        node.style.visibility='visible';
+        var old=oldLeft.get(id),delta=old===undefined?0:old-rect.left;
+        if(node===currentNode)currentShift=delta;
+        if(!first&&!reduce&&slideMs>0&&Math.abs(delta)>0.5&&typeof node.animate==='function'){
+          node._countdownShift=node.animate([{transform:'translateX('+delta+'px)'},{transform:'translateX(0px)'}],
+            {duration:slideMs,easing:'cubic-bezier(.22,.61,.36,1)'});
+        }
+      });
+      if(!first&&!reduce&&slideMs>0&&oldActive&&oldActiveRect&&currentNode&&
+          oldActive!==currentNode&&!wanted.has(oldActive.dataset.countdownId)&&currentShift>0){
+        var bounds=host.getBoundingClientRect();
+        var ghost=oldActive.cloneNode(true);
+        ghost.classList.remove('active','hold-target','countdown-held','countdown-pulse','next-cue');
+        ghost.classList.add('countdown-exit-ghost');
+        ghost.removeAttribute('role');ghost.removeAttribute('aria-label');ghost.removeAttribute('tabindex');
+        ghost.removeAttribute('data-countdown-id');ghost.setAttribute('aria-hidden','true');
+        ghost.style.left=(oldActiveRect.left-bounds.left)+'px';
+        ghost.style.top=(oldActiveRect.top-bounds.top)+'px';
+        ghost.style.width=oldActiveRect.width+'px';ghost.style.height=oldActiveRect.height+'px';
+        ghost.style.visibility='visible';
+        host.appendChild(ghost);
+        if(typeof ghost.animate==='function'){
+          var exit=ghost.animate([{transform:'translateX(0px)'},{transform:'translateX('+(-currentShift)+'px)'}],
+            {duration:slideMs,easing:'cubic-bezier(.22,.61,.36,1)'});
+          exit.onfinish=function(){ghost.remove();};
+          exit.oncancel=function(){ghost.remove();};
+        }else ghost.remove();
+      }
+      if(currentNode&&host.dataset.countdownBeat!==String(beatNumber)){
+        currentNode.classList.remove('countdown-pulse');
+        void currentNode.offsetWidth;
+        currentNode.classList.add('countdown-pulse');
+        host.dataset.countdownBeat=String(beatNumber);
+      }
+    }
+    function renderProgressionStrip(activeIndex, cueIndex, cueLit, phrasePass, playbackPosition, playbackBeat, playbackTiming) {
       var host = document.getElementById("progressionStrip");
       if (!host) return;
       removeLocalEditor();
@@ -6997,6 +7274,17 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       progressionStripSelectionKey = selectionKey;
       var prog = getSelectedProgression();
       var mode = progressionModeForDegrees(prog.degrees);
+      if(progressionPlaying){
+        var beat=Number.isFinite(playbackBeat)?playbackBeat:lastVisualTransportBeat;
+        renderBeatCountdown(host,prog,mode,playbackPosition||transportProgressionPosition(beat),beat,playbackTiming);
+        return;
+      }
+      if(host.classList.contains('beat-countdown')){
+        host.classList.remove('beat-countdown');
+        host.dataset.countdownBeat='';host.dataset.countdownSelection='';
+        host.dataset.loopSignature='';
+        savedScrollLeft=0;
+      }
       var loopRail = genericLoopRailEnabled(prog);
       var cycle = progressionPlaying && Number.isFinite(phrasePass)
         ? Math.max(0,Math.floor(phrasePass)) : 0;
@@ -7138,41 +7426,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
             }
           }
 
-          var quality=document.createElement("div");
-          quality.className="chord-quality";
-          quality.textContent=songStep ? songQualityLabel(songStep) :
-            ((function(info){return info && info.extensionLabel ? info.extensionLabel : "";})(chordInfoForDegree(selectedMajor,d)));
-          chip.appendChild(quality);
-
-          var roman=document.createElement("div");
-          roman.textContent = songStep
-            ? songMiddleLabel(songStep, chordLetterView)
-            : ((chordLetterView)
-                ? chordNameForDegree(d)
-                : ((sharedChordNotation==='arabic'||mode!=='ionian')
-                    ? sharedNotationLabel(romanLabelForChordRelativeToParent(d, mode))
-                    : sharedNotationLabel(qualityAwareProgressionRomanLabel(d))));
-          if(songStep?.info?.builderLabels && roman.textContent.length>7){roman.style.fontSize=roman.textContent.length>13?"10px":"12px";roman.style.overflowWrap="anywhere";}
-          chip.appendChild(roman);
-
-          var triadIntervals = songStep ? songIntervalDisplay(songStep) : triadIntervalDisplayForDegree(d,mode);
-          if (triadIntervals.length) {
-            var intervalRow = document.createElement("div");
-            intervalRow.className = "triad-intervals";
-            triadIntervals.forEach(function(item, idx){
-              var interval = document.createElement("span");
-              interval.className = "triad-interval " + (item.diatonic ? "diatonic" : "nondiatonic");
-              interval.textContent = item.label;
-              intervalRow.appendChild(interval);
-              if (idx < triadIntervals.length - 1) {
-                var spacer = document.createElement("span");
-                spacer.className = "triad-interval-space";
-                spacer.textContent = " ";
-                intervalRow.appendChild(spacer);
-              }
-            });
-            chip.appendChild(intervalRow);
-          }
+          populateProgressionChip(chip,prog,i,mode);
           if (canEditLocalProgression(prog) && beatEditorState && beatEditorState.index===i &&
               (!loopRail || slot === (beatEditorState.displayCycle || 0))) {
             editorChip=chip;
@@ -9678,7 +9932,7 @@ function renderBrowserGrid() {
 
 
 
-    function applyTransportVisualState(beatNumber) {
+    function applyTransportVisualState(beatNumber,beatTiming) {
       lastVisualTransportBeat = beatNumber;
       var position = transportProgressionPosition(beatNumber);
       if (!position) return;
@@ -9740,6 +9994,7 @@ function renderBrowserGrid() {
       // Avoid rebuilding the SVG on every animation frame. Re-render only
       // when the chord position or cue state has actually changed.
       var stateKey = [
+        beatNumber,
         position.chordIndex,
         position.beatInChord,
         cueIndex === null ? -1 : cueIndex,
@@ -9765,7 +10020,7 @@ function renderBrowserGrid() {
       );
 
       render(selectedMajor);
-      renderProgressionStrip(position.chordIndex, cueIndex, cueLit, position.phrasePass);
+      renderProgressionStrip(position.chordIndex, cueIndex, cueLit, position.phrasePass, position, beatNumber, beatTiming);
     }
 
     function runTransportVisualFollower() {
@@ -9788,7 +10043,7 @@ function renderBrowserGrid() {
 
       if (transportVisualBeats.length &&
           transportVisualBeats[0].time <= now) {
-        applyTransportVisualState(transportVisualBeats[0].beatNumber);
+        applyTransportVisualState(transportVisualBeats[0].beatNumber,transportVisualBeats[0]);
       }
 
       transportVisualFrame = requestAnimationFrame(runTransportVisualFollower);
