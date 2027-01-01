@@ -3481,7 +3481,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       return tryNext(0);
     }
 
-    function loadPercussionSamples(ctx) {
+    function loadLegacyPercussionSamples(ctx) {
       var entries = Object.keys(PERCUSSION_SAMPLE_DEFS);
 
       if (percussionSampleBuffers.size === entries.length) {
@@ -3523,6 +3523,117 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       });
 
       return percussionSamplesPromise;
+    }
+
+    // ---------- Stage 4: recorded acoustic percussion ----------
+    var acousticPercussionLayout={"guard": 0.025, "duration": 34.919999999999995, "slots": {"kick": [0, 0.82, 0.755], "hat": [2.46, 0.38, 0.315], "openHat": [3.6, 1.3, 1.235], "ride": [7.5, 1.95, 1.885], "pedalHat": [13.35, 0.38, 0.315], "snare": [14.49, 0.85, 0.785], "rim": [17.04, 0.55, 0.485], "tomHigh": [18.69, 0.85, 0.785], "tomLow": [21.24, 0.95, 0.885], "claves": [24.09, 0.42, 0.355], "bongo": [25.35, 0.58, 0.515], "conga": [27.09, 0.72, 0.655], "shakerDown": [29.25, 0.38, 0.315], "shakerUp": [30.39, 0.38, 0.315], "cajon": [31.53, 0.65, 0.585], "clap": [33.48, 0.48, 0.415]}};
+    var acousticPercussionBanks=new Map(), acousticPercussionLoad=null, acousticPercussionAttempted=false;
+    var acousticPercussionRounds={};
+    function resetPercussionPerformance(){ acousticPercussionRounds={}; }
+    function loadAcousticPercussionBank(ctx,layer){
+      var controller=typeof AbortController==="function"?new AbortController():null;
+      var timer=controller?setTimeout(function(){controller.abort();},12000):null;
+      var options={cache:"force-cache"}; if(controller)options.signal=controller.signal;
+      return fetch("samples/acoustic-percussion/percussion-v"+layer+".m4a",options).then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.arrayBuffer();
+      }).then(function(ab){return ctx.decodeAudioData(ab);}).then(function(buf){
+        if(!buf||buf.duration<acousticPercussionLayout.duration-.08)throw new Error("Truncated percussion bank");
+        acousticPercussionBanks.set(layer,buf); return true;
+      }).catch(function(err){console.warn("Circle percussion bank unavailable:",layer,err.message);return false;})
+      .finally(function(){if(timer!==null)clearTimeout(timer);});
+    }
+    function loadPercussionSamples(ctx){
+      if(acousticPercussionLoad)return acousticPercussionLoad;
+      if(acousticPercussionAttempted)return acousticPercussionBanks.size?Promise.resolve(true):loadLegacyPercussionSamples(ctx);
+      acousticPercussionAttempted=true;
+      acousticPercussionLoad=loadAcousticPercussionBank(ctx,2).then(function(ok){
+        if(!ok)return loadLegacyPercussionSamples(ctx);
+        return Promise.all([1,3].map(function(l){return loadAcousticPercussionBank(ctx,l);})).then(function(){return true;});
+      }).finally(function(){acousticPercussionLoad=null;});
+      return acousticPercussionLoad;
+    }
+    function acousticPercussionStyle(){
+      var label=selectedPercussionLabel(),family=selectedPercussionFamily();
+      if(/flamenc|tangos|palmas|fandango|soleá|bulerías|alegrías/i.test(label)||family==="Flamenco")return "flamenco";
+      if(/son clave|afro.cuban/i.test(label))return "son";
+      if(/bossa/i.test(label))return "bossa";
+      if(/samba|baião|frevo/i.test(label))return "samba";
+      if(family==="Latin"||/tresillo|latin|afro/i.test(label))return "latin";
+      if(/brush|ballad/i.test(label)&&family==="Jazz")return "jazzSoft";
+      if(family==="Jazz"||/swing|charleston|two feel|jazz/i.test(label))return "jazz";
+      if(family==="Reggae")return "reggae";
+      if(family==="Roots")return "roots";
+      if(family==="Funk")return "funk";
+      if(family==="Pop")return "pop";
+      return "basic";
+    }
+    function acousticPercussionVoice(kind,style,p){
+      var fraction=p.fraction||0;
+      var off=fraction>.08;
+      if(kind==="hat"&&(style==="flamenco"||style==="son"||style==="bossa"||style==="samba"||style==="latin"))
+        return off?"shakerUp":"shakerDown";
+      if(style==="flamenco"){
+        if(kind==="kick"||kind==="tomLow")return "cajon";
+        if(kind==="snare"||kind==="rim")return "clap";
+        if(kind==="tomHigh")return "cajon";
+      }
+      if(style==="son"){
+        if(kind==="kick"||kind==="tomLow")return "conga";
+        if(kind==="snare"||kind==="rim")return "claves";
+        if(kind==="tomHigh")return "bongo";
+      }
+      if(style==="bossa"||style==="samba"||style==="latin"){
+        if(kind==="snare")return "rim";
+        if(style==="latin"&&kind==="kick")return "bongo";
+      }
+      if(style==="jazz"||style==="jazzSoft"){
+        if(kind==="hat")return style==="jazzSoft"?"pedalHat":"ride";
+        if(kind==="snare"&&style==="jazzSoft")return "rim";
+      }
+      if(style==="reggae"&&kind==="snare")return "rim";
+      return kind;
+    }
+    function acousticPercussionPerformance(kind,style,p){
+      var off=(p.fraction||0)>.08, down=(p.beat||0)===0&&!off;
+      var soft=/^(bossa|jazzSoft|jazz|son|flamenco|latin|roots)$/.test(style);
+      var strength=soft?.37:.59;
+      if(kind==="hat"||kind==="shakerDown"||kind==="shakerUp"||kind==="ride"||kind==="pedalHat")strength-=.12;
+      if(down)strength+=.17;
+      else if(off)strength-=.08;
+      if(p.fill)strength+=.12;
+      if(kind==="snare"&&!soft)strength+=.12;
+      strength+= (Math.random()-.5)*.24;
+      return {layer:strength<.37?1:strength<.68?2:3, gain:(soft?.82:1)*(0.92+Math.random()*.16)};
+    }
+    function playAcousticPercussionHit(ctx,when,kind,performance){
+      if(!acousticPercussionBanks.size)return false;
+      var p=performance||{}, style=acousticPercussionStyle();
+      var voice=acousticPercussionVoice(kind,style,p),slot=acousticPercussionLayout.slots[voice];
+      if(!slot)return false;
+      var perf=acousticPercussionPerformance(voice,style,p),layer=perf.layer;
+      var buf=acousticPercussionBanks.get(layer);
+      if(!buf){
+        layer=Array.from(acousticPercussionBanks.keys()).sort(function(a,b){return Math.abs(a-perf.layer)-Math.abs(b-perf.layer);})[0];
+        buf=acousticPercussionBanks.get(layer);
+      }
+      if(!buf)return false;
+      var rr=acousticPercussionRounds[voice]||0;
+      acousticPercussionRounds[voice]=(rr+1)%3;
+      var offset=slot[0]+rr*slot[1]+acousticPercussionLayout.guard;
+      var duration=slot[2];
+      if(offset+duration>buf.duration+.01)return false;
+      var levels={kick:.54,snare:.42,hat:.20,openHat:.20,pedalHat:.17,ride:.20,rim:.33,tomHigh:.35,tomLow:.40,claves:.30,bongo:.34,conga:.40,shakerDown:.19,shakerUp:.18,cajon:.43,clap:.36};
+      var src=ctx.createBufferSource(), gain=ctx.createGain();
+      src.buffer=buf;
+      // Keep the sampled attacks on the established groove clock. The
+      // separate recordings, accents and very small gain variations humanize it.
+      gain.gain.setValueAtTime((levels[voice]||.3)*perf.gain*(layer===perf.layer?1:perf.layer<layer?.78:1.16),when);
+      src.connect(gain);gain.connect(audioOutputForRole("drums",ctx));
+      src.start(when,offset,duration);
+      trackPercussionSource(src,gain,ctx);
+      circleAudioDiagnostics.drums="acoustic "+acousticPercussionBanks.size+"/3 · "+style;
+      return true;
     }
 
     function playSampledPercussionHit(ctx, when, kind) {
@@ -4031,7 +4142,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
         var whole = Math.floor(pos + 1e-9);
         if (whole !== beatInBar) continue;
         var fraction = pos - whole;
-        renderPercussionEvent(ctx, when + fraction * beatSeconds, kind);
+        renderPercussionEvent(ctx, when + fraction * beatSeconds, kind,{beat:beatInBar%meterPulsesPerMeasure(),fraction:fraction});
       }
     }
     function playMetronomeClick(ctx, when, accent) {
@@ -7517,15 +7628,19 @@ function renderBrowserGrid() {
     // HOW each event is rendered. External sample files can plug in here
     // later without changing the transport or musical pattern logic.
 
-    function renderPercussionEvent(ctx, when, kind) {
-      if (playSampledPercussionHit(ctx, when, kind)) return;
+    function renderPercussionEvent(ctx, when, kind, performance) {
+      try { if(playAcousticPercussionHit(ctx,when,kind,performance))return; }
+      catch(err){logAudioFailure("Acoustic percussion",err);}
+      try { if(playSampledPercussionHit(ctx, when, kind)){circleAudioDiagnostics.drums="legacy samples";return;} }
+      catch(err){logAudioFailure("Legacy percussion",err);}
+      circleAudioDiagnostics.drums="synth fallback";
       playPercussionHit(ctx, when, kind);
     }
 
     // Bass recovery is scoped to the current session; a reload retries recordings.
-    var circleAudioBuild = "audio-3.0";
+    var circleAudioBuild = "audio-4.0";
     var sampledBassFailed = false;
-    var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", error: "", beat: 0 };
+    var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", drums:"not yet played", error: "", beat: 0 };
     var circleAudioParams = new URLSearchParams(window.location.search);
     var forceSynthBass = circleAudioParams.get("bass") === "synth";
     var showAudioDiagnostics = circleAudioParams.get("audio-debug") === "1";
@@ -7539,7 +7654,7 @@ function renderBrowserGrid() {
         document.body.appendChild(circleAudioDebugPanel);
       }
       circleAudioDebugPanel.textContent = "Circle "+circleAudioBuild+" | Beat "+circleAudioDiagnostics.beat+
-        " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+
+        " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+" | Drums: "+circleAudioDiagnostics.drums+
         (circleAudioDiagnostics.error?"\n"+circleAudioDiagnostics.error:"");
     }
     function logAudioFailure(layer, err) {
@@ -8584,7 +8699,7 @@ function renderBrowserGrid() {
         var eventPulse = Math.floor(step / stepsPerPulse);
         if (eventPulse !== beatInMeasure) continue;
         var localStep = step % stepsPerPulse;
-        renderPercussionEvent(ctx, when + localStep * stepDuration, kind);
+        renderPercussionEvent(ctx, when + localStep * stepDuration, kind,{beat:beatInMeasure,fraction:localStep/stepsPerPulse});
       }
     }
 
@@ -8622,7 +8737,7 @@ function renderBrowserGrid() {
 
     function scheduleTurnaroundHit(ctx, baseWhen, beatSeconds, fraction, kind) {
       var hitWhen = baseWhen + beatSeconds * fraction;
-      renderPercussionEvent(ctx, hitWhen, kind);
+      renderPercussionEvent(ctx, hitWhen, kind,{fraction:fraction,fill:true});
     }
 
     function scheduleTransportTurnaroundBeat(ctx, when, beatNumber, beatSeconds) {
@@ -9163,6 +9278,7 @@ function renderBrowserGrid() {
       resetHarmonyHold();
       resetGuitarPerformance("transport");
       resetBassPerformance("transport");
+      resetPercussionPerformance();
       transportRunning = true;
       transportBeatNumber = 0;
       transportVisualBeats = [];
