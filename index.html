@@ -2992,7 +2992,7 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
     function selectedInstrument() {
       return "sampled";
     }
-function loadGuitarSamples(ctx) {
+function loadLegacyGuitarSamples(ctx) {
       if (guitarSampleBuffers.size === GUITAR_SAMPLE_DEFS.length) {
         return Promise.resolve(true);
       }
@@ -3026,6 +3026,144 @@ function loadGuitarSamples(ctx) {
       });
 
       return guitarSamplesPromise;
+    }
+
+
+    // ---------- Stage 2: Meta Nylon Guitar (CC0) ----------
+    // 18 AAC banks contain 348 original recordings. Each 1.75 s slot is
+    // a single chromatic fret on its actual string, with a 25 ms guard.
+    var nylonOpen=[40,45,50,55,59,64];
+    var nylonCount=[20,19,19,19,19,20];
+    var nylonSlot=1.75, nylonGuard=0.025, nylonContent=1.62;
+    var nylonBankBuffers=new Map(), nylonLoadPromise=null, nylonLoadAttempted=false;
+    var nylonGuitarLoadPromise=null;
+    function nylonBankKey(string,layer){return string+":"+layer;}
+    function nylonBankUrl(string,layer){return "samples/nylon/s"+string+"-v"+layer+".m4a";}
+    function loadNylonBank(ctx,string,layer){
+      var key=nylonBankKey(string,layer);
+      if(nylonBankBuffers.has(key))return Promise.resolve(true);
+      var controller=typeof AbortController==="function"?new AbortController():null;
+      var timeout=controller?setTimeout(function(){controller.abort();},12000):null;
+      var options={cache:"force-cache"};
+      if(controller)options.signal=controller.signal;
+      return fetch(nylonBankUrl(string,layer),options).then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.arrayBuffer();
+      }).then(function(ab){
+        // Ignore HTML error pages and Git LFS pointer files.
+        if(ab.byteLength<10000)throw new Error("Incomplete nylon bank");
+        return ctx.decodeAudioData(ab);
+      }).then(function(buffer){
+        if(!buffer||buffer.duration<nylonCount[string]*nylonSlot-0.10)throw new Error("Truncated nylon bank");
+        nylonBankBuffers.set(key,buffer);return true;
+      }).catch(function(err){
+        console.warn("Circle nylon bank unavailable:",key,err.message);return false;
+      }).finally(function(){if(timeout!==null)clearTimeout(timeout);});
+    }
+    function loadNylonBanks(ctx){
+      if(nylonLoadPromise)return nylonLoadPromise;
+      if(nylonLoadAttempted)return Promise.resolve(nylonBankBuffers.size>0);
+      nylonLoadAttempted=true;
+      // Probe fingerstyle first; on a standalone preview with no banks,
+      // avoid a second wave of missing-file requests. Bound decode concurrency.
+      function loadLayers(first,last){
+        var tasks=[],cursor=0;
+        for(var layer=first;layer<=last;layer++)for(var string=0;string<6;string++)tasks.push([string,layer]);
+        function worker(){
+          if(cursor>=tasks.length)return Promise.resolve();
+          var t=tasks[cursor++];
+          return loadNylonBank(ctx,t[0],t[1]).then(worker);
+        }
+        return Promise.all([worker(),worker(),worker()]);
+      }
+      nylonLoadPromise=loadLayers(1,1).then(function(){
+        return nylonBankBuffers.size?loadLayers(2,3):null;
+      }).then(function(){
+        return nylonBankBuffers.size>0;
+      }).finally(function(){nylonLoadPromise=null;});
+      return nylonLoadPromise;
+    }
+    function loadGuitarSamples(ctx){
+      if(nylonGuitarLoadPromise)return nylonGuitarLoadPromise;
+      nylonGuitarLoadPromise=loadNylonBanks(ctx).then(function(ok){
+        // Missing or partial deployment must still work for Dropbox previews.
+        if(ok&&nylonOpen.every(function(_,string){
+          return [1,2,3].some(function(layer){return nylonBankBuffers.has(nylonBankKey(string,layer));});
+        }))return true;
+        return loadLegacyGuitarSamples(ctx);
+      }).finally(function(){nylonGuitarLoadPromise=null;});
+      return nylonGuitarLoadPromise;
+    }
+    function nylonLayerFor(expression,role){
+      if(!expression||role==="arp"||expression.style==="pluck")return 1;
+      var accent=Number.isFinite(expression.attack)?expression.attack:expression.velocity;
+      if(!Number.isFinite(accent))accent=1;
+      if(expression.style==="flamenco")return accent>=1.03?3:2;
+      if(expression.style==="chop")return accent>=1.07?3:2;
+      return accent>=1.09?3:accent>=0.91?2:1;
+    }
+    function nearestNylonSample(midi,expression,role){
+      var targetLayer=nylonLayerFor(expression,role);
+      var preferred=expression&&expression.physical!==false&&Number.isInteger(expression.string)&&expression.string>=0&&expression.string<6?expression.string:null;
+      var best=null;
+      for(var string=0;string<6;string++){
+        var fret=Math.max(0,Math.min(nylonCount[string]-1,Math.round(midi-nylonOpen[string])));
+        var recorded=nylonOpen[string]+fret;
+        for(var layer=1;layer<=3;layer++){
+          var key=nylonBankKey(string,layer), buffer=nylonBankBuffers.get(key);
+          if(!buffer)continue;
+          // An exact pitch and the actual assigned string take precedence over
+          // velocity choice. For non-guitar clusters favor a moderate fret.
+          var score=Math.abs(recorded-midi)*100+(preferred===null?Math.abs(fret-5)*0.08:(string===preferred?0:12+Math.abs(string-preferred)))
+            +Math.abs(layer-targetLayer)*2;
+          if(!best||score<best.score)best={string:string,fret:fret,midi:recorded,layer:layer,key:key,buffer:buffer,score:score};
+        }
+      }
+      // Never fake an unavailable very low/high note by gross transposition.
+      return best&&Math.abs(best.midi-midi)<=3?best:null;
+    }
+    function playNylonTone(ctx,midi,when,volume,targetArray,duration,expression,role){
+      var pick=nearestNylonSample(midi,expression,role);
+      if(!pick)return false;
+      var src=null,gain=null,pan=null;
+      try{
+        src=ctx.createBufferSource();gain=ctx.createGain();
+        src.buffer=pick.buffer;
+        var rate=Math.pow(2,(midi-pick.midi)/12);
+        src.playbackRate.value=rate;
+        var offset=pick.fret*nylonSlot+nylonGuard;
+        var noteDuration=Math.min(nylonContent/rate-0.035,Math.max(0.04,duration||0.45));
+        var fade=Math.min(0.065,noteDuration*0.28);
+        gain.gain.setValueAtTime(volume,when);
+        gain.gain.setValueAtTime(volume,when+noteDuration-fade);
+        gain.gain.linearRampToValueAtTime(0.0001,when+noteDuration);
+        src.connect(gain);
+        var tail=gain;
+        if(ctx.createStereoPanner){
+          pan=ctx.createStereoPanner();
+          pan.pan.value=(pick.string-2.5)*0.055;
+          gain.connect(pan);tail=pan;
+        }
+        tail.connect(audioOutputForRole("chords",ctx));
+        // Bound playback to its slot, regardless of note length or transposition.
+        src.start(when,offset,Math.min(nylonContent,(noteDuration+0.012)*rate));
+        src.stop(when+noteDuration+0.012);
+        var item={osc:src,gain:gain,ctx:ctx};
+        targetArray.push(item);
+        src.onended=function(){
+          var ix=targetArray.indexOf(item);if(ix!==-1)targetArray.splice(ix,1);
+          try{src.disconnect();gain.disconnect();if(pan)pan.disconnect();}catch(e){}
+        };
+        if(typeof circleAudioDiagnostics!=="undefined")circleAudioDiagnostics.guitar="nylon "+nylonBankBuffers.size+"/18";
+        return true;
+      }catch(err){
+        if(src){try{src.stop();}catch(e){}try{src.disconnect();}catch(e){}}
+        if(gain){try{gain.disconnect();}catch(e){}}
+        if(pan){try{pan.disconnect();}catch(e){}}
+        nylonBankBuffers.delete(pick.key);
+        if(typeof logAudioFailure==="function")logAudioFailure("Nylon guitar",err);
+        return false;
+      }
     }
 
 
@@ -3360,7 +3498,16 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       if (selectedInstrument() === "sampled" && noteRole !== "metro" && noteRole !== "bass") {
         var sampleVol = noteRole === "chord" ? 0.16 : 0.18;
         if(expression)sampleVol*=expression.velocity;
-        if (playSampledTone(ctx,midi,now,sampleVol,targetArray,duration,expression)) return;
+        if (playNylonTone(ctx,midi,now,sampleVol,targetArray,duration,expression,noteRole)) return;
+        try {
+          if (playSampledTone(ctx,midi,now,sampleVol,targetArray,duration,expression)) {
+            if(typeof circleAudioDiagnostics!=="undefined")circleAudioDiagnostics.guitar="legacy sample";
+            return;
+          }
+        } catch(err) {
+          if(typeof logAudioFailure==="function")logAudioFailure("Legacy guitar",err);
+        }
+        if(typeof circleAudioDiagnostics!=="undefined")circleAudioDiagnostics.guitar="synth fallback";
         // If samples are unavailable, fall through to the original synth.
       }
 
@@ -7215,9 +7362,9 @@ function renderBrowserGrid() {
     }
 
     // Bass recovery is scoped to the current session; a reload retries recordings.
-    var circleAudioBuild = "audio-1.3";
+    var circleAudioBuild = "audio-2.0";
     var sampledBassFailed = false;
-    var circleAudioDiagnostics = { bass: "not yet played", error: "", beat: 0 };
+    var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", error: "", beat: 0 };
     var circleAudioParams = new URLSearchParams(window.location.search);
     var forceSynthBass = circleAudioParams.get("bass") === "synth";
     var showAudioDiagnostics = circleAudioParams.get("audio-debug") === "1";
@@ -7231,7 +7378,7 @@ function renderBrowserGrid() {
         document.body.appendChild(circleAudioDebugPanel);
       }
       circleAudioDebugPanel.textContent = "Circle "+circleAudioBuild+" | Beat "+circleAudioDiagnostics.beat+
-        " | Bass: "+circleAudioDiagnostics.bass+
+        " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+
         (circleAudioDiagnostics.error?"\n"+circleAudioDiagnostics.error:"");
     }
     function logAudioFailure(layer, err) {
@@ -7437,13 +7584,13 @@ function renderBrowserGrid() {
         var velocity=performance.velocity*level*(0.93+Math.random()*0.14)*
           (n===0?1.06:0.93);
         playSingleTone(ctx,notes[n].midi,Math.max(0.04,performance.duration-offset),
-          progressionOscillators,when+offset,"chord",{velocity:velocity,string:notes[n].string});
+          progressionOscillators,when+offset,"chord",{velocity:velocity,string:notes[n].string,physical:voicing.physical,style:performance.style,attack:performance.velocity});
       }
     }
 
     function renderGuitarArpEvent(ctx, note, duration, when, performance) {
       playSingleTone(ctx,note.midi,Math.max(0.04,duration-performance.delay),progressionOscillators,
-        when+performance.delay,"arp",{velocity:performance.velocity*(0.93+Math.random()*0.14),string:note.string});
+        when+performance.delay,"arp",{velocity:performance.velocity*(0.93+Math.random()*0.14),string:note.string,physical:note.fret!==null,style:performance.style,attack:performance.velocity});
     }
 
     // ---------- Continuous master transport ----------

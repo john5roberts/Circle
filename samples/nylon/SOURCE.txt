@@ -1,0 +1,5 @@
+Meta Nylon Guitar — Meta Creative Audio, CC0 1.0.
+Original source: https://github.com/facebookincubator/Meta-open-sound/tree/main/systems/instruments/meta-nylon-guitar
+Release: meta-nylon-guitar-v1.0.1 original stereo 24-bit WAV.
+Circle adaptations: mono downmix, leading-silence trim, note level matching, 1.62-second tails, 1.75-second audio banks, AAC at 160 kbit/s.
+Every source string/note/layer is retained; no compositions or phrases included.
