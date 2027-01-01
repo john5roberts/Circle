@@ -1,0 +1,235 @@
+{
+  "format": "circle-built-song",
+  "version": 1,
+  "id": "i-m-only-sleeping-beatles-4f82ad72",
+  "title": "I’m only sleeping - beatles",
+  "sections": [
+    {
+      "keyPc": 7,
+      "keyName": "G",
+      "keyMinor": false,
+      "modalCenter": 0,
+      "ordinal": 1,
+      "chords": [
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "C",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "C",
+          "interval": "4"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 4,
+          "quality": "+",
+          "note": "B+⁷",
+          "interval": "3+⁷",
+          "voicingNotes": [
+            0,
+            4,
+            8,
+            10
+          ],
+          "extensionNotes": [
+            10
+          ]
+        },
+        {
+          "root": 4,
+          "quality": "",
+          "note": "B⁷",
+          "interval": "3⁷",
+          "voicingNotes": [
+            0,
+            4,
+            7,
+            10
+          ],
+          "extensionNotes": [
+            10
+          ]
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 9,
+          "quality": "m",
+          "note": "Em",
+          "interval": "6m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 2,
+          "quality": "m",
+          "note": "Am",
+          "interval": "2m"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "C",
+          "interval": "4"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 0,
+          "quality": "",
+          "note": "G",
+          "interval": "1"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "C",
+          "interval": "4"
+        },
+        {
+          "root": 5,
+          "quality": "",
+          "note": "C",
+          "interval": "4"
+        }
+      ],
+      "incoming": []
+    }
+  ],
+  "settings": {
+    "tempo": "100",
+    "guitar": "Swing comp",
+    "bass": "Folk two-feel",
+    "drums": "Folk quarters",
+    "notation": "letters"
+  }
+}
