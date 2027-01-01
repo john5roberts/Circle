@@ -897,6 +897,12 @@
       height: 17px;
       background: #fff;
     }
+    .transport-loading-label {
+      color: #f2f4f5;
+      font-size: 11px;
+      font-weight: 700;
+      white-space: nowrap;
+    }
 
     .progression-stack .mix-row label {
       position: relative;
@@ -3060,19 +3066,235 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
         refreshEnsembleMix();
 
         applyMixerLevels();
+        watchAudioContext(audioCtx);
       }
       return audioCtx;
     }
-    function ensureAudioReady(callback) {
-      var ctx = getAudioCtx();
-      try {
-        if (ctx.state === "suspended") {
-          var resumed = ctx.resume();
-          if (resumed && typeof resumed.then === "function") { resumed.then(function(){ if (callback) callback(ctx); }).catch(function(){stopProgressionPlayback();}); return; }
-        }
-      } catch (e) {}
-      if (callback) callback(ctx);
+    // ---------- Stage 7: bounded loading and mobile audio lifecycle ----------
+    var audioLifecycleEpoch=0, audioNeedsRebuild=false, audioRecoveryBusy=false;
+    var audioStartPending=false, audioAuditionEpoch=0, audioArpEpoch=0;
+    var audioClockContext=null,audioClockTime=0,audioClockWall=0;
+    var audioByteCache=new Map(), audioBankJobs=new Map(), audioBankFailures=new Map();
+    var audioEssentialWork=null,audioExtraWork=null,audioPreloadDecoder=null;
+    var audioLegacyStarted={bass:false,guitar:false,drums:false};
+    var audioLifecycleStatus="idle";
+    function audioDeadline(promise,ms,label){
+      return new Promise(function(resolve,reject){
+        var timer=setTimeout(function(){reject(new Error(label+" timed out"));},ms);
+        Promise.resolve(promise).then(function(v){clearTimeout(timer);resolve(v);},
+          function(err){clearTimeout(timer);reject(err);});
+      });
     }
+    function audioPageVisible(){return !document.hidden;}
+    function audioBankSpecs(){
+      var essential=[],extra=[];
+      function add(list,url,map,key,min){list.push({url:url,map:map,key:key,min:min});}
+      // One complete performance layer of each instrument first:
+      // middle upright and kit, plus all six guitar strings.
+      add(essential,"samples/upright/bass-v2.m4a",uprightBanks,2,uprightCenters.length*4*uprightSlot-.1);
+      add(essential,"samples/acoustic-percussion/percussion-v2.m4a",acousticPercussionBanks,2,acousticPercussionLayout.duration-.08);
+      for(var s=0;s<6;s++)add(essential,nylonBankUrl(s,1),nylonBankBuffers,nylonBankKey(s,1),nylonCount[s]*nylonSlot-.1);
+      for(var l=2;l<=3;l++)for(var s=0;s<6;s++)add(extra,nylonBankUrl(s,l),nylonBankBuffers,nylonBankKey(s,l),nylonCount[s]*nylonSlot-.1);
+      [1,3,4].forEach(function(l){add(extra,"samples/upright/bass-v"+l+".m4a",uprightBanks,l,uprightCenters.length*4*uprightSlot-.1);});
+      [1,3].forEach(function(l){add(extra,"samples/acoustic-percussion/percussion-v"+l+".m4a",acousticPercussionBanks,l,acousticPercussionLayout.duration-.08);});
+      // Interleave families rather than decode twelve guitar banks before the rest.
+      extra.sort(function(a,b){
+        function rank(x){return x.map===uprightBanks?10+Number(x.key)*4:x.map===acousticPercussionBanks?13+Number(x.key)*4:Number(x.key.split(":")[1])*6+Number(x.key.split(":")[0])*2;}
+        return rank(a)-rank(b);
+      });
+      return {essential:essential,extra:extra};
+    }
+    function audioFetchBytes(url){
+      if(audioByteCache.has(url))return audioByteCache.get(url);
+      var controller=typeof AbortController==="function"?new AbortController():null;
+      var options={cache:"force-cache"};if(controller)options.signal=controller.signal;
+      var timer=controller?setTimeout(function(){controller.abort();},9000):null;
+      var work=audioDeadline(Promise.resolve().then(function(){return fetch(url,options);}).then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status+" "+url);
+        return r.arrayBuffer();
+      }),9500,"Sample download").catch(function(err){audioByteCache.delete(url);throw err;})
+        .finally(function(){if(timer!==null)clearTimeout(timer);});
+      audioByteCache.set(url,work);return work;
+    }
+    function audioDecodeBytes(ctx,bytes){
+      return audioDeadline(Promise.resolve().then(function(){return ctx.decodeAudioData(bytes.slice(0));}),
+        ctx===audioPreloadDecoder?3500:6000,"Sample decoding");
+    }
+    function audioLoadBank(ctx,bank){
+      if(bank.map.has(bank.key))return Promise.resolve(true);
+      if(audioBankJobs.has(bank.url))return audioBankJobs.get(bank.url);
+      var failed=audioBankFailures.get(bank.url);
+      if(failed&&Date.now()-failed.at<15000&&failed.ctx===ctx)return Promise.resolve(false);
+      // A fresh live context may retry an offline-decoder failure. Do not
+      // retry missing files merely because the decoding context changed.
+      if(failed&&failed.missing&&Date.now()-failed.at<60000)return Promise.resolve(false);
+      var job=audioFetchBytes(bank.url).then(function(bytes){
+        if(bytes.byteLength<10000)throw new Error("Incomplete sample bank");
+        return audioDecodeBytes(ctx,bytes);
+      }).then(function(buffer){
+        if(!buffer||buffer.duration<bank.min)throw new Error("Truncated sample bank");
+        bank.map.set(bank.key,buffer);audioBankFailures.delete(bank.url);return true;
+      }).catch(function(err){
+        audioBankFailures.set(bank.url,{at:Date.now(),ctx:ctx,missing:/HTTP 40[34]/.test(String(err))});
+        console.warn("Circle bank unavailable:",bank.url,String(err));return false;
+      }).finally(function(){audioBankJobs.delete(bank.url);audioByteCache.delete(bank.url);});
+      audioBankJobs.set(bank.url,job);return job;
+    }
+    function audioRunBankTasks(ctx,banks,concurrency,paced){
+      var next=0;
+      function worker(){
+        if(!audioPageVisible()||next>=banks.length)return Promise.resolve();
+        var bank=banks[next++];
+        // If the user has opened a live engine while offline preparation
+        // was under way, continue with that confirmed running decoder.
+        var decoder=audioCtx&&audioCtx.state==="running"?audioCtx:ctx;
+        return audioLoadBank(decoder,bank).then(function(){
+          if(paced&&next<banks.length)return new Promise(function(resolve){setTimeout(resolve,160);}).then(worker);
+          return worker();
+        });
+      }
+      var workers=[];for(var i=0;i<concurrency;i++)workers.push(worker());
+      return Promise.all(workers);
+    }
+    function audioEssentialReady(){return audioBankSpecs().essential.every(function(b){return b.map.has(b.key);});}
+    function audioStartExtraBanks(ctx){
+      if(audioExtraWork||!audioPageVisible())return;
+      var remaining=audioBankSpecs().extra.filter(function(b){return b.map.size>0&&!b.map.has(b.key);});
+      if(!remaining.length)return;
+      // At most one enrichment decode at a time, spaced out. Never hold
+      // the Play button for the optional velocity layers.
+      audioExtraWork=new Promise(function(resolve){setTimeout(resolve,300);})
+        .then(function(){return audioRunBankTasks(ctx,remaining,1,true);})
+        .finally(function(){audioExtraWork=null;});
+    }
+    function audioPrepareEssentials(ctx){
+      if(audioEssentialReady()){audioStartExtraBanks(ctx);return Promise.resolve(true);}
+      if(audioEssentialWork)return audioEssentialWork;
+      audioEssentialWork=audioRunBankTasks(ctx,audioBankSpecs().essential,2,false).then(function(){
+        audioStartExtraBanks(ctx);return audioEssentialReady();
+      }).finally(function(){audioEssentialWork=null;});
+      return audioEssentialWork;
+    }
+    function audioStartLegacyIfNeeded(ctx){
+      if(!audioPageVisible()||ctx!==audioCtx||ctx.state!=="running")return;
+      // Only begin legacy downloads after the primary bank attempts are
+      // done. They are not a gate on transport startup.
+      if(!uprightBanks.size&&!audioLegacyStarted.bass){audioLegacyStarted.bass=true;loadLegacyBassSamples(ctx).catch(function(){});}
+      if(!nylonBankBuffers.size&&!audioLegacyStarted.guitar){audioLegacyStarted.guitar=true;loadLegacyGuitarSamples(ctx).catch(function(){});}
+      if(!acousticPercussionBanks.size&&!audioLegacyStarted.drums){audioLegacyStarted.drums=true;loadLegacyPercussionSamples(ctx).catch(function(){});}
+    }
+    function audioPrepareForPlayback(ctx){
+      var started=audioPrepareEssentials(ctx).then(function(ready){
+        if(ready||!audioPageVisible()||ctx!==audioCtx||ctx.state!=="running")return ready;
+        // A shared offline preload may have failed. Give missing banks
+        // one attempt using the live decoder. Same-context failures and
+        // missing files are throttled by audioLoadBank.
+        return audioPrepareEssentials(ctx).then(function(ok){
+          if(!ok)audioStartLegacyIfNeeded(ctx);
+          return ok;
+        });
+      });
+      return audioDeadline(started,5500,"Essential samples").catch(function(){return false;});
+    }
+    function audioPrefetchOnly(){
+      // Fallback for browsers without an offline decoder: warm compressed
+      // bytes without creating or starting an audible AudioContext.
+      var banks=audioBankSpecs().essential,next=0;
+      function worker(){
+        if(!audioPageVisible()||next>=banks.length)return Promise.resolve();
+        var bank=banks[next++];
+        if(bank.map.has(bank.key))return worker();
+        return audioFetchBytes(bank.url).catch(function(){}).then(worker);
+      }
+      return Promise.all([worker(),worker()]);
+    }
+    function beginAudioPreload(){
+      if(!audioPageVisible())return;
+      try{
+        var Offline=window.OfflineAudioContext||window.webkitOfflineAudioContext;
+        if(Offline&&!audioPreloadDecoder)audioPreloadDecoder=new Offline(1,1,44100);
+        if(audioPreloadDecoder){audioPrepareEssentials(audioPreloadDecoder).catch(function(){});return;}
+      }catch(err){audioPreloadDecoder=null;}
+      audioPrefetchOnly().catch(function(){});
+    }
+    function audioResetClockWatch(ctx){
+      audioClockContext=ctx;audioClockTime=ctx.currentTime;audioClockWall=Date.now();
+    }
+    function audioClockHealthy(ctx){
+      if(!ctx||ctx.state!=="running"||!audioPageVisible())return false;
+      if(audioClockContext!==ctx||ctx.currentTime!==audioClockTime)audioResetClockWatch(ctx);
+      return Date.now()-audioClockWall<1750;
+    }
+    function haltAudioForLifecycle(reason){
+      if(audioRecoveryBusy)return;
+      audioRecoveryBusy=true;audioLifecycleEpoch++;audioNeedsRebuild=true;audioLifecycleStatus=reason;
+      try{
+        var active=audioStartPending||progressionPlaying||transportRunning||chordAuditionRunning||arpIntervalId||activePitchClass!==null;
+        audioStartPending=false;
+        stopChordAudition(true);stopArpeggioOnly();
+        if(active)stopProgressionPlayback();else {stopMasterTransport();progressionStartEpoch++;}
+        // Clear stale scheduled notes, even if the audio clock is stopped.
+        if(audioCtx){try{masterGain.gain.cancelScheduledValues(0);masterGain.gain.value=0;}catch(e){}}
+      }finally{audioRecoveryBusy=false;}
+    }
+    function audioDropLiveContext(){
+      var old=audioCtx;audioCtx=null;audioClockContext=null;
+      if(old){try{var closing=old.close();if(closing&&closing.catch)closing.catch(function(){});}catch(e){}}
+      // AudioBuffers are not tied to their decoder's AudioContext. Leave
+      // bank maps intact across device interruptions/rebuilt output graphs.
+      audioNeedsRebuild=false;sampledBassFailed=false;
+    }
+    function watchAudioContext(ctx){
+      var changed=function(){
+        if(ctx!==audioCtx)return;
+        if(ctx.state==="running"){audioResetClockWatch(ctx);return;}
+        // A freshly created suspended context is normal before a gesture.
+        if(progressionPlaying||transportRunning||chordAuditionRunning||arpIntervalId||
+          ctx.state==="interrupted"||ctx.state==="closed"){
+          haltAudioForLifecycle("audio "+ctx.state);
+        }
+      };
+      if(ctx.addEventListener)ctx.addEventListener("statechange",changed);
+      else ctx.onstatechange=changed;
+    }
+    function ensureAudioReady(callback,onFailure){
+      var epoch=audioLifecycleEpoch,ctx;
+      function failed(err){
+        if(epoch!==audioLifecycleEpoch)return;
+        audioNeedsRebuild=true;audioLifecycleStatus="tap to retry";
+        if(onFailure)onFailure(err);
+        else if(audioStartPending)stopProgressionPlayback();
+        console.warn("Circle audio recovery:",String(err));
+      }
+      function ready(){
+        if(epoch!==audioLifecycleEpoch||!audioPageVisible()||ctx!==audioCtx)return;
+        if(ctx.state!=="running"){failed(new Error("Audio engine "+ctx.state));return;}
+        audioLifecycleStatus="running";audioResetClockWatch(ctx);
+        if(callback)callback(ctx);
+      }
+      try{
+        if(!audioPageVisible())return;
+        // Rebuild on the first explicit gesture after a background/route
+        // interruption. Resume calls occur inside that user gesture.
+        if(audioNeedsRebuild||(audioCtx&&(audioCtx.state==="closed"||audioCtx.state==="interrupted")))audioDropLiveContext();
+        ctx=getAudioCtx();
+        if(ctx.state==="running"){ready();return;}
+        var resumed=ctx.resume();
+        audioDeadline(resumed,1700,"Audio activation").then(ready,failed);
+      }catch(err){failed(err);}
+    }
+    function installAudioLifecycle(){
+      document.addEventListener("visibilitychange",function(){
+        if(!audioPageVisible())haltAudioForLifecycle("backgrounded");
+        else beginAudioPreload();
+      });
+      window.addEventListener("pagehide",function(){haltAudioForLifecycle("page hidden");});
+      window.addEventListener("pageshow",function(e){
+        if(e.persisted){haltAudioForLifecycle("page restored");beginAudioPreload();}
+      });
+      setTimeout(beginAudioPreload,0);
+    }
+
     // Optional sampled acoustic guitar. Synthetic remains the default and fallback.
     // Same Karoryfer Shinyguitar sample set used by Voicing Navigator.
     // Local Shinyguitar acoustic/microphone samples, covering Circle's
@@ -3167,61 +3389,6 @@ function loadLegacyGuitarSamples(ctx) {
     var nylonGuitarLoadPromise=null;
     function nylonBankKey(string,layer){return string+":"+layer;}
     function nylonBankUrl(string,layer){return "samples/nylon/s"+string+"-v"+layer+".m4a";}
-    function loadNylonBank(ctx,string,layer){
-      var key=nylonBankKey(string,layer);
-      if(nylonBankBuffers.has(key))return Promise.resolve(true);
-      var controller=typeof AbortController==="function"?new AbortController():null;
-      var timeout=controller?setTimeout(function(){controller.abort();},12000):null;
-      var options={cache:"force-cache"};
-      if(controller)options.signal=controller.signal;
-      return fetch(nylonBankUrl(string,layer),options).then(function(r){
-        if(!r.ok)throw new Error("HTTP "+r.status);
-        return r.arrayBuffer();
-      }).then(function(ab){
-        // Ignore HTML error pages and Git LFS pointer files.
-        if(ab.byteLength<10000)throw new Error("Incomplete nylon bank");
-        return ctx.decodeAudioData(ab);
-      }).then(function(buffer){
-        if(!buffer||buffer.duration<nylonCount[string]*nylonSlot-0.10)throw new Error("Truncated nylon bank");
-        nylonBankBuffers.set(key,buffer);return true;
-      }).catch(function(err){
-        console.warn("Circle nylon bank unavailable:",key,err.message);return false;
-      }).finally(function(){if(timeout!==null)clearTimeout(timeout);});
-    }
-    function loadNylonBanks(ctx){
-      if(nylonLoadPromise)return nylonLoadPromise;
-      if(nylonLoadAttempted)return Promise.resolve(nylonBankBuffers.size>0);
-      nylonLoadAttempted=true;
-      // Probe fingerstyle first; on a standalone preview with no banks,
-      // avoid a second wave of missing-file requests. Bound decode concurrency.
-      function loadLayers(first,last){
-        var tasks=[],cursor=0;
-        for(var layer=first;layer<=last;layer++)for(var string=0;string<6;string++)tasks.push([string,layer]);
-        function worker(){
-          if(cursor>=tasks.length)return Promise.resolve();
-          var t=tasks[cursor++];
-          return loadNylonBank(ctx,t[0],t[1]).then(worker);
-        }
-        return Promise.all([worker(),worker(),worker()]);
-      }
-      nylonLoadPromise=loadLayers(1,1).then(function(){
-        return nylonBankBuffers.size?loadLayers(2,3):null;
-      }).then(function(){
-        return nylonBankBuffers.size>0;
-      }).finally(function(){nylonLoadPromise=null;});
-      return nylonLoadPromise;
-    }
-    function loadGuitarSamples(ctx){
-      if(nylonGuitarLoadPromise)return nylonGuitarLoadPromise;
-      nylonGuitarLoadPromise=loadNylonBanks(ctx).then(function(ok){
-        // Missing or partial deployment must still work for Dropbox previews.
-        if(ok&&nylonOpen.every(function(_,string){
-          return [1,2,3].some(function(layer){return nylonBankBuffers.has(nylonBankKey(string,layer));});
-        }))return true;
-        return loadLegacyGuitarSamples(ctx);
-      }).finally(function(){nylonGuitarLoadPromise=null;});
-      return nylonGuitarLoadPromise;
-    }
     function nylonLayerFor(expression,role){
       if(!expression||role==="arp"||expression.style==="pluck")return 1;
       var accent=Number.isFinite(expression.attack)?expression.attack:expression.velocity;
@@ -3311,13 +3478,9 @@ function loadLegacyBassSamples(ctx) {
       }
       if (bassSamplesPromise) return bassSamplesPromise;
       bassSamplesPromise = Promise.all(BASS_SAMPLE_DEFS.map(function(def){
-        return fetch(def.url, {cache:"force-cache"})
-          .then(function(r){
-            if (!r.ok) throw new Error(def.url + " HTTP " + r.status);
-            return r.arrayBuffer();
-          })
-          .then(function(ab){ return ctx.decodeAudioData(ab.slice(0)); })
-          .then(function(buf){ bassSampleBuffers.set(def.midi, buf); });
+        return audioFetchBytes(def.url).then(function(ab){return audioDecodeBytes(ctx,ab);})
+          .then(function(buf){ bassSampleBuffers.set(def.midi, buf); })
+          .finally(function(){audioByteCache.delete(def.url);});
       })).then(function(){
         return true;
       }).catch(function(err){
@@ -3342,45 +3505,6 @@ function loadLegacyBassSamples(ctx) {
     function resetBassPerformance(scope){
       if(bassPerformanceState)bassPerformanceState[scope]={lastMidi:null,rounds:{}};
     }
-    function loadUprightBank(ctx,layer){
-      if(uprightBanks.has(layer))return Promise.resolve(true);
-      var controller=typeof AbortController==="function"?new AbortController():null;
-      var timer=controller?setTimeout(function(){controller.abort();},12000):null;
-      var options={cache:"force-cache"};if(controller)options.signal=controller.signal;
-      return fetch("samples/upright/bass-v"+layer+".m4a",options).then(function(r){
-        if(!r.ok)throw new Error("HTTP "+r.status);
-        return r.arrayBuffer();
-      }).then(function(ab){
-        if(ab.byteLength<10000)throw new Error("Incomplete upright bank");
-        return ctx.decodeAudioData(ab);
-      }).then(function(buffer){
-        if(!buffer||buffer.duration<uprightCenters.length*4*uprightSlot-0.1)throw new Error("Truncated upright bank");
-        uprightBanks.set(layer,buffer);return true;
-      }).catch(function(err){
-        console.warn("Circle upright bass bank unavailable:",layer,err.message);return false;
-      }).finally(function(){if(timer!==null)clearTimeout(timer);});
-    }
-    function loadUprightBanks(ctx){
-      if(uprightLoadPromise)return uprightLoadPromise;
-      if(uprightLoadAttempted)return Promise.resolve(uprightBanks.size>0);
-      uprightLoadAttempted=true;
-      // Probe the most frequently used middle layer; avoid repeated 404s in
-      // standalone Dropbox previews with no new samples.
-      uprightLoadPromise=loadUprightBank(ctx,2).then(function(ok){
-        if(!ok)return false;
-        return Promise.all([1,3,4].map(function(layer){return loadUprightBank(ctx,layer);}))
-          .then(function(){return uprightBanks.size>0;});
-      }).finally(function(){uprightLoadPromise=null;});
-      return uprightLoadPromise;
-    }
-    function loadBassSamples(ctx){
-      if(bassLoadPromise)return bassLoadPromise;
-      bassLoadPromise=loadUprightBanks(ctx).then(function(ok){
-        return ok?true:loadLegacyBassSamples(ctx);
-      }).finally(function(){bassLoadPromise=null;});
-      return bassLoadPromise;
-    }
-
     function bassProfile(){
       var s=document.getElementById("bassPatternSelect"),opt=selectedOptionFor(s);
       var label=opt?opt.textContent.trim():"",group=opt&&opt.parentElement?opt.parentElement.label||"":"";
@@ -3594,17 +3718,9 @@ function fetchAndDecodePercussionSample(ctx, urls) {
         var url = list[index];
         if (!url) return tryNext(index + 1);
 
-        return fetch(url, {cache:"force-cache"})
-          .then(function(r){
-            if (!r.ok) throw new Error(url + " HTTP " + r.status);
-            return r.arrayBuffer();
-          })
-          .then(function(ab){
-            return ctx.decodeAudioData(ab.slice(0));
-          })
-          .catch(function(){
-            return tryNext(index + 1);
-          });
+        return audioFetchBytes(url).then(function(ab){return audioDecodeBytes(ctx,ab);})
+          .finally(function(){audioByteCache.delete(url);})
+          .catch(function(){return tryNext(index + 1);});
       }
 
       return tryNext(0);
@@ -3659,29 +3775,6 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     var acousticPercussionBanks=new Map(), acousticPercussionLoad=null, acousticPercussionAttempted=false;
     var acousticPercussionRounds={};
     function resetPercussionPerformance(){ acousticPercussionRounds={}; }
-    function loadAcousticPercussionBank(ctx,layer){
-      var controller=typeof AbortController==="function"?new AbortController():null;
-      var timer=controller?setTimeout(function(){controller.abort();},12000):null;
-      var options={cache:"force-cache"}; if(controller)options.signal=controller.signal;
-      return fetch("samples/acoustic-percussion/percussion-v"+layer+".m4a",options).then(function(r){
-        if(!r.ok)throw new Error("HTTP "+r.status);
-        return r.arrayBuffer();
-      }).then(function(ab){return ctx.decodeAudioData(ab);}).then(function(buf){
-        if(!buf||buf.duration<acousticPercussionLayout.duration-.08)throw new Error("Truncated percussion bank");
-        acousticPercussionBanks.set(layer,buf); return true;
-      }).catch(function(err){console.warn("Circle percussion bank unavailable:",layer,err.message);return false;})
-      .finally(function(){if(timer!==null)clearTimeout(timer);});
-    }
-    function loadPercussionSamples(ctx){
-      if(acousticPercussionLoad)return acousticPercussionLoad;
-      if(acousticPercussionAttempted)return acousticPercussionBanks.size?Promise.resolve(true):loadLegacyPercussionSamples(ctx);
-      acousticPercussionAttempted=true;
-      acousticPercussionLoad=loadAcousticPercussionBank(ctx,2).then(function(ok){
-        if(!ok)return loadLegacyPercussionSamples(ctx);
-        return Promise.all([1,3].map(function(l){return loadAcousticPercussionBank(ctx,l);})).then(function(){return true;});
-      }).finally(function(){acousticPercussionLoad=null;});
-      return acousticPercussionLoad;
-    }
     function acousticPercussionStyle(){
       var label=selectedPercussionLabel(),family=selectedPercussionFamily();
       if(/flamenc|tangos|palmas|fandango|soleá|bulerías|alegrías/i.test(label)||family==="Flamenco")return "flamenco";
@@ -3989,6 +4082,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
 
 
     function stopArpeggioOnly() {
+      audioArpEpoch++;
       if (arpIntervalId) { clearInterval(arpIntervalId); arpIntervalId = null; }
       for (var i = 0; i < activeOscillators.length; i++) {
         try {
@@ -4002,6 +4096,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     }
     function stopProgressionPlayback() {
       progressionStartEpoch++;
+      audioStartPending=false;
       stopMasterTransport();
 
       for (var k = 0; k < progressionOscillators.length; k++) {
@@ -4058,9 +4153,15 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     }
 
     function startChordLoop(root, quality, roman, chordKey, chordRing) {
+      var arpEpoch=++audioArpEpoch;
       ensureAudioReady(function(ctx){
+        if(arpEpoch!==audioArpEpoch)return;
+        audioPrepareForPlayback(ctx).catch(function(){});
         var notes = triadMidiNotes(root, quality), pattern = [notes[0], notes[1], notes[2], notes[1]], step = 0;
-        function tick() { playSingleTone(ctx, pattern[step], 0.33, activeOscillators, undefined, "arp"); step = (step + 1) % pattern.length; }
+        function tick() {
+          if(!audioClockHealthy(ctx)){haltAudioForLifecycle("arpeggio interrupted");return;}
+          playSingleTone(ctx, pattern[step], 0.33, activeOscillators, undefined, "arp"); step = (step + 1) % pattern.length;
+        }
         tick(); arpIntervalId = setInterval(tick, 360); activeRoman = roman; activeChordKey = chordKey; activeChordRing = chordRing; render(selectedMajor);
       });
     }
@@ -6197,6 +6298,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     }
 
     function stopChordAudition(skipRender) {
+      audioAuditionEpoch++;
       if (chordAuditionTimer) {
         clearInterval(chordAuditionTimer);
         chordAuditionTimer = null;
@@ -6283,10 +6385,16 @@ function fetchAndDecodePercussionSample(ctx, urls) {
 
     function runChordAuditionScheduler() {
       if (!chordAuditionRunning || !chordAuditionInfo) return;
-      var ctx = getAudioCtx();
+      var ctx = audioCtx;
+      if(!audioClockHealthy(ctx)){haltAudioForLifecycle("audition interrupted");return;}
       refreshEnsembleMix();
       var beatSeconds = getTransportBeatSeconds();
-      while (chordAuditionNextBeatTime < ctx.currentTime + chordAuditionScheduleAheadSec) {
+      if(chordAuditionNextBeatTime<ctx.currentTime-.025){
+        chordAuditionBeatNumber+=Math.max(0,Math.floor((ctx.currentTime-chordAuditionNextBeatTime)/beatSeconds));
+        chordAuditionNextBeatTime=ctx.currentTime+.04;
+      }
+      var scheduled=0;
+      while (chordAuditionNextBeatTime < ctx.currentTime + chordAuditionScheduleAheadSec&&scheduled++<4) {
         // A circle tap changes the graphics immediately, but harmony changes
         // only here, at the next beat boundary. The beat counter and clock
         // continue uninterrupted.
@@ -6355,8 +6463,11 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       activeIsDiatonic = independentChordIsDiatonic(rootPC, quality);
       render(selectedMajor);
 
+      var auditionEpoch=++audioAuditionEpoch;
       ensureAudioReady(function(ctx){
-        Promise.all([loadBassSamples(ctx), loadGuitarSamples(ctx)]).then(function(){
+        audioPrepareForPlayback(ctx).then(function(){
+          if(auditionEpoch!==audioAuditionEpoch||ctx!==audioCtx||!audioPageVisible())return;
+          if(ctx.state!=="running"){haltAudioForLifecycle("audition activation lost");return;}
           if (progressionPlaying || !isIndependentCircleView() || independentCircleMode !== "sound") return;
           if (activePitchClass !== rootPC || activeQuality !== quality) return;
 
@@ -6369,9 +6480,9 @@ function fetchAndDecodePercussionSample(ctx, urls) {
           chordAuditionNextBeatTime = ctx.currentTime + 0.04;
 
           runChordAuditionScheduler();
-          chordAuditionTimer = setInterval(runChordAuditionScheduler, transportLookaheadMs);
-        });
-      });
+          if(chordAuditionRunning)chordAuditionTimer = setInterval(runChordAuditionScheduler, transportLookaheadMs);
+        }).catch(function(){if(auditionEpoch===audioAuditionEpoch)stopChordAudition();});
+      },function(){if(auditionEpoch===audioAuditionEpoch)stopChordAudition();});
     }
 
     function randomizeSelectToDifferentPattern(select) {
@@ -6952,8 +7063,9 @@ function setTransportButtonState(state) {
 
       var isStop = state === "stop";
       btn.setAttribute("aria-label", isStop ? "Stop" : (state === "loading" ? "Loading" : "Play"));
-      btn.setAttribute("title", isStop ? "Stop" : "Play");
-      btn.innerHTML =
+      btn.setAttribute("title", isStop ? "Stop" : (state==="loading"?"Preparing audio":"Play"));
+      btn.setAttribute("aria-busy",state==="loading"?"true":"false");
+      btn.innerHTML = state==="loading"?'<span class="transport-loading-label">Loading…</span>':
         '<span class="transport-icon ' +
         (isStop ? "stop-icon" : "play-icon") +
         '" aria-hidden="true"></span>';
@@ -6993,36 +7105,21 @@ function setTransportButtonState(state) {
       stopProgressionPlayback();
       var requestedStartEpoch = progressionStartEpoch;
       closeDetailPanels();
+      var btn = document.getElementById("playProgressionBtn");
+      audioStartPending=true;audioLifecycleStatus="preparing";
+      if(btn){btn.disabled=true;setTransportButtonState("loading");}
+      function canceled(){return requestedStartEpoch!==progressionStartEpoch||scaleExplorerOpen||!audioPageVisible();}
+      function failed(){if(!canceled())stopProgressionPlayback();}
       ensureAudioReady(function(ctx){
-        if (requestedStartEpoch !== progressionStartEpoch || scaleExplorerOpen) return;
-        var btn = document.getElementById("playProgressionBtn");
-        if (btn) {
-          btn.disabled = true;
-          setTransportButtonState("loading");
-        }
-
-        var startupLoads = [
-          loadPercussionSamples(ctx),
-          loadBassSamples(ctx)
-        ];
-        if (selectedInstrument() === "sampled") {
-          startupLoads.push(loadGuitarSamples(ctx));
-        }
-
-        Promise.all(startupLoads).then(function(){
-          // A Scale tap may have canceled loading while samples were pending.
-          if (requestedStartEpoch !== progressionStartEpoch || scaleExplorerOpen) return;
-          progressionPlaying = true;
-          if (btn) {
-            btn.disabled = false;
-            setTransportButtonState("stop");
-            btn.classList.add("playing");
-          }
-
-          // All audible layers and graphics run from the stable master transport.
+        if(canceled())return;
+        audioPrepareForPlayback(ctx).then(function(){
+          if(canceled()||ctx!==audioCtx)return;
+          if(ctx.state!=="running"){haltAudioForLifecycle("activation lost");return;}
+          audioStartPending=false;progressionPlaying=true;
+          if(btn){btn.disabled=false;setTransportButtonState("stop");btn.classList.add("playing");}
           startMasterTransport(ctx);
-        }).catch(function(){if(requestedStartEpoch===progressionStartEpoch)stopProgressionPlayback();});
-      });
+        }).catch(failed);
+      },failed);
     }
 
     function render(currentKey) {
@@ -7771,7 +7868,7 @@ function renderBrowserGrid() {
     }
 
     // Bass recovery is scoped to the current session; a reload retries recordings.
-    var circleAudioBuild = "audio-6.0";
+    var circleAudioBuild = "audio-7.0";
     var sampledBassFailed = false;
     var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", drums:"not yet played", error: "", beat: 0 };
     var circleAudioParams = new URLSearchParams(window.location.search);
@@ -7788,6 +7885,7 @@ function renderBrowserGrid() {
       }
       circleAudioDebugPanel.textContent = "Circle "+circleAudioBuild+" | Beat "+circleAudioDiagnostics.beat+
         " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+" | Drums: "+circleAudioDiagnostics.drums+" | Mix: "+ensembleMixState+" "+ensembleMixStyle+
+        " | Audio: "+(audioCtx?audioCtx.state:"not opened")+" / "+audioLifecycleStatus+" | Banks: "+(nylonBankBuffers.size+uprightBanks.size+acousticPercussionBanks.size)+"/25"+
         (circleAudioDiagnostics.error?"\n"+circleAudioDiagnostics.error:"");
     }
     function logAudioFailure(layer, err) {
@@ -9341,7 +9439,8 @@ function renderBrowserGrid() {
         return;
       }
 
-      var ctx = getAudioCtx();
+      var ctx = audioCtx;
+      if(!ctx||ctx.state!=="running"||!audioPageVisible()){transportVisualFrame=null;return;}
       var now = ctx.currentTime;
 
       // Keep the current beat at [0]. Once the next beat boundary is actually
@@ -9382,11 +9481,19 @@ function renderBrowserGrid() {
 
     function runTransportScheduler() {
       if (!transportRunning) return;
-      var ctx = getAudioCtx();
+      var ctx = audioCtx;
+      if(!audioClockHealthy(ctx)){haltAudioForLifecycle("transport interrupted");return;}
       refreshEnsembleMix();
       var beatSeconds = getTransportBeatSeconds();
-
-      while (transportNextBeatTime < ctx.currentTime + transportScheduleAheadSec) {
+      // Do not replay the wall of overdue events after a browser stall.
+      // Skip elapsed pulses and put the next boundary on a fresh clock.
+      if(transportNextBeatTime<ctx.currentTime-.025){
+        transportBeatNumber+=Math.max(0,Math.floor((ctx.currentTime-transportNextBeatTime)/beatSeconds));
+        transportNextBeatTime=ctx.currentTime+.04;
+        transportVisualBeats=[];
+      }
+      var scheduled=0;
+      while (transportNextBeatTime < ctx.currentTime + transportScheduleAheadSec&&scheduled++<4) {
         // Record the SAME beat boundary used by every audible layer.
         transportVisualBeats.push({
           time: transportNextBeatTime,
@@ -9408,7 +9515,9 @@ function renderBrowserGrid() {
     }
 
     function startMasterTransport(ctx) {
-      if (!ctx) ctx = getAudioCtx();
+      if (!ctx) ctx = audioCtx;
+      if(!ctx||ctx.state!=="running"||!audioPageVisible()){haltAudioForLifecycle("transport unavailable");return;}
+      audioResetClockWatch(ctx);
 
       resetHarmonyHold();
       resetGuitarPerformance("transport");
@@ -9425,7 +9534,7 @@ function renderBrowserGrid() {
       if (transportTimer) clearTimeout(transportTimer);
       transportTimer = null;
       runTransportScheduler();
-      startTransportVisualFollower();
+      if(transportRunning)startTransportVisualFollower();
     }
 
     function stopMasterTransport() {
@@ -9704,25 +9813,7 @@ function renderBrowserGrid() {
 
       updateTrigger(this);
     });
-function primeAudioSamples(){
-      ensureAudioReady(function(ctx){
-        loadPercussionSamples(ctx);
-        loadBassSamples(ctx);
-        if (selectedInstrument() === "sampled") {
-          loadGuitarSamples(ctx);
-        }
-      });
-    }
-
-
-    document.addEventListener("touchstart", function bootAudio(){
-      primeAudioSamples();
-      document.removeEventListener("touchstart", bootAudio);
-    }, { once: true });
-    document.addEventListener("mousedown", function bootAudioMouse(){
-      primeAudioSamples();
-      document.removeEventListener("mousedown", bootAudioMouse);
-    }, { once: true });
+    installAudioLifecycle();
 
     document.getElementById("scaleExplorerToggle").addEventListener("click",function(){setCircleAppMode('scale');});
     document.getElementById("triadModeButton").addEventListener("click",function(){setCircleAppMode('triad');});
