@@ -2274,7 +2274,7 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
             <label><input type="checkbox" id="bassToggle" checked /><span>Bass</span></label>
             <label><input type="checkbox" id="chordToggle" checked /><span>Guitar</span></label>
             <label><input type="checkbox" id="percussionToggle" checked /><span>Drums</span></label>
-            <label><input type="checkbox" id="metronomeToggle" checked /><span>Click</span></label>
+            <label><input type="checkbox" id="metronomeToggle" /><span>Click</span></label>
           </div>
         </div>
         <div class="play-stack">
@@ -2331,22 +2331,22 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
               <div class="mixer-faders">
                 <label class="mixer-channel">
                   <div class="mixer-fader-wrap">
-                    <input id="bassFader" class="mixer-fader" type="range" min="0" max="100" value="100" aria-label="Bass volume">
+                    <input id="bassFader" class="mixer-fader" type="range" min="0" max="100" value="75" aria-label="Bass volume">
                   </div>
                 </label>
                 <label class="mixer-channel">
                   <div class="mixer-fader-wrap">
-                    <input id="chordsFader" class="mixer-fader" type="range" min="0" max="100" value="100" aria-label="Guitar volume">
+                    <input id="chordsFader" class="mixer-fader" type="range" min="0" max="100" value="75" aria-label="Guitar volume">
                   </div>
                 </label>
                 <label class="mixer-channel">
                   <div class="mixer-fader-wrap">
-                    <input id="drumsFader" class="mixer-fader" type="range" min="0" max="100" value="100" aria-label="Drums volume">
+                    <input id="drumsFader" class="mixer-fader" type="range" min="0" max="100" value="75" aria-label="Drums volume">
                   </div>
                 </label>
                 <label class="mixer-channel">
                   <div class="mixer-fader-wrap">
-                    <input id="clickFader" class="mixer-fader" type="range" min="0" max="100" value="100" aria-label="Click volume">
+                    <input id="clickFader" class="mixer-fader" type="range" min="0" max="100" value="75" aria-label="Click volume">
                   </div>
                 </label>
               </div>
@@ -2853,12 +2853,19 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
       if (normalized.slice(-1) !== "m") normalized += "m";
       return REL_MAJOR[normalized] || "C";
     }
+    // Stage 5: reference mix measured from the preferred fader positions.
+    // All channels at 75% reproduce the former 52/100/26/100 mix.
+    var mixerReferenceLevels = {bassFader:0.52, chordsFader:1.00, drumsFader:0.26, clickFader:1.00};
+    var mixerDefaultLevel = 0.75;
     function mixerValue(id) {
       var el = document.getElementById(id);
-      if (!el) return 1;
-      var v = parseFloat(el.value);
-      if (!isFinite(v)) v = 100;
+      var v = el ? parseFloat(el.value) : mixerDefaultLevel * 100;
+      if (!isFinite(v)) v = mixerDefaultLevel * 100;
       return Math.max(0, Math.min(1, v / 100));
+    }
+    function calibratedMixerGain(id) {
+      var reference = mixerReferenceLevels[id];
+      return mixerValue(id) * (reference === undefined ? 1 : reference / mixerDefaultLevel);
     }
 
     function setChannelGainSmooth(node, value) {
@@ -2873,10 +2880,10 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
     }
 
     function applyMixerLevels() {
-      setChannelGainSmooth(bassChannelGain, mixerValue("bassFader"));
-      setChannelGainSmooth(chordsChannelGain, mixerValue("chordsFader"));
-      setChannelGainSmooth(drumsChannelGain, mixerValue("drumsFader"));
-      setChannelGainSmooth(clickChannelGain, mixerValue("clickFader"));
+      setChannelGainSmooth(bassChannelGain, calibratedMixerGain("bassFader"));
+      setChannelGainSmooth(chordsChannelGain, calibratedMixerGain("chordsFader"));
+      setChannelGainSmooth(drumsChannelGain, calibratedMixerGain("drumsFader"));
+      setChannelGainSmooth(clickChannelGain, calibratedMixerGain("clickFader"));
     }
 
     function audioOutputForRole(role, ctx) {
@@ -2884,6 +2891,145 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
       if (role === "drums") return drumsChannelGain || masterGain || ctx.destination;
       if (role === "click" || role === "metro") return clickChannelGain || masterGain || ctx.destination;
       return chordsChannelGain || masterGain || ctx.destination;
+    }
+
+    // ---------- Stage 6: small acoustic ensemble mix ----------
+    // User fader calibration remains the upstream reference. These are
+    // transparent tonal/social-space trims downstream of those faders.
+    var ensembleChannels = {}, ensembleMixStyle = "", ensembleMixState = "uninitialized";
+    var ensembleStyleTrims = {
+      basic:[1,1,1], funk:[1,1,1], roots:[1,1.02,.96],
+      bossa:[.99,1.05,.94], jazz:[1.04,1,.96], jazzSoft:[1.03,1.03,.90],
+      son:[1.03,.99,1.05], samba:[1,1.01,1.04], latin:[1,1.03,.98],
+      flamenco:[.94,1.06,1.02], reggae:[1.07,1,.98], pop:[1,1,1.04]
+    };
+    // Settings: high-pass protects low-end headroom; broad cuts avoid
+    // collisions; modest presence keeps the finger attack intelligible.
+    var ensembleChannelConfig = {
+      bass:{eq:[["highpass",28,.707,0],["peaking",180,.85,-1.1],["peaking",720,.85,.65]], pan:0, room:.045},
+      guitar:{eq:[["highpass",76,.707,0],["peaking",245,.85,-1.35],["peaking",2300,.8,.75]],pan:-.19,room:.13},
+      drums:{eq:[["highpass",36,.707,0],["peaking",310,.9,-.85],["highshelf",6500,.707,-.7]],pan:.10,room:.10}
+    };
+    function ensembleFilter(ctx,type,frequency,q,gain){
+      var f=ctx.createBiquadFilter();
+      f.type=type; f.frequency.value=frequency; f.Q.value=q; f.gain.value=gain;
+      return f;
+    }
+    function ensembleConnectChannel(ctx,input,key,output){
+      var config=ensembleChannelConfig[key], trim=null, last=null;
+      // Construct the optional chain before attaching its input. Any
+      // unsupported feature leaves the original dry audio path usable.
+      try {
+        trim=ctx.createGain(); trim.gain.value=1; last=trim;
+        if(typeof ctx.createBiquadFilter==="function"){
+          config.eq.forEach(function(spec){
+            var f=ensembleFilter(ctx,spec[0],spec[1],spec[2],spec[3]);
+            last.connect(f);last=f;
+          });
+        }
+        if(key==="bass"&&typeof ctx.createDynamicsCompressor==="function"){
+          var compressor=ctx.createDynamicsCompressor();
+          compressor.threshold.value=-19;compressor.knee.value=10;compressor.ratio.value=1.55;
+          compressor.attack.value=.022;compressor.release.value=.13;
+          last.connect(compressor);last=compressor;
+        }
+        if(config.pan&&typeof ctx.createStereoPanner==="function"){
+          var pan=ctx.createStereoPanner();pan.pan.value=config.pan;
+          last.connect(pan);last=pan;
+        }
+        last.connect(output);input.connect(trim);
+        return {trim:trim,dry:last,room:config.room};
+      } catch(err) {
+        try { input.disconnect(); }catch(e){}
+        try { if(last)last.disconnect(); }catch(e){}
+        input.connect(output);
+        console.warn("Circle ensemble channel bypass:",key,err.message);
+        return null;
+      }
+    }
+    function ensembleRoomImpulse(ctx){
+      // Short generative stereo room: sparse early reflections plus a diffuse
+      // decaying tail. Per-channel energy normalization avoids volume jumps.
+      var rate=ctx.sampleRate,length=Math.ceil(rate*.42);
+      var ir=ctx.createBuffer(2,length,rate), seed=716383;
+      var taps=[[.014,.036,.057,.082],[.019,.031,.066,.094]];
+      for(var ch=0;ch<2;ch++){
+        var data=ir.getChannelData(ch);
+        for(var i=Math.floor(rate*.028);i<length;i++){
+          seed=(Math.imul(seed,1664525)+1013904223)|0;
+          var t=i/rate-.028;
+          data[i]=((seed>>>0)/4294967296*2-1)*Math.exp(-t*17)*.12;
+        }
+        taps[ch].forEach(function(t,j){
+          var n=Math.round(t*rate);
+          if(n<data.length)data[n]+=[.55,.38,-.27,.19][j];
+        });
+        var energy=0;
+        for(var n=0;n<data.length;n++)energy+=data[n]*data[n];
+        var scale=.76/Math.sqrt(Math.max(1e-8,energy));
+        for(var n=0;n<data.length;n++)data[n]*=scale;
+      }
+      return ir;
+    }
+    function ensembleConnectRoom(ctx,output){
+      if(typeof ctx.createConvolver!=="function")return false;
+      try{
+        var room=ctx.createConvolver(), wet=ctx.createGain();
+        room.normalize=false;room.buffer=ensembleRoomImpulse(ctx);
+        wet.gain.value=.85;
+        var last=room;
+        if(typeof ctx.createBiquadFilter==="function"){
+          var hp=ensembleFilter(ctx,"highpass",145,.707,0);
+          var lp=ensembleFilter(ctx,"lowpass",5600,.707,0);
+          room.connect(hp);hp.connect(lp);last=lp;
+        }
+        last.connect(wet);wet.connect(output);
+        Object.keys(ensembleChannels).forEach(function(key){
+          var ch=ensembleChannels[key];
+          if(!ch)return;
+          try{
+            var send=ctx.createGain();send.gain.value=ch.room;
+            send.connect(room);ch.dry.connect(send);
+          }catch(err){console.warn("Circle room send bypass:",key,err.message);}
+        });
+        return true;
+      }catch(err){console.warn("Circle shared room bypass:",err.message);return false;}
+    }
+    function configureEnsembleMix(ctx){
+      ensembleChannels={};ensembleMixStyle="";
+      ensembleChannels.bass=ensembleConnectChannel(ctx,bassChannelGain,"bass",masterGain);
+      ensembleChannels.guitar=ensembleConnectChannel(ctx,chordsChannelGain,"guitar",masterGain);
+      ensembleChannels.drums=ensembleConnectChannel(ctx,drumsChannelGain,"drums",masterGain);
+      // Practice click deliberately stays dry, centered, and uncolored.
+      clickChannelGain.connect(masterGain);
+      var sharedRoom=ensembleConnectRoom(ctx,masterGain);
+      ensembleMixState=Object.keys(ensembleChannels).filter(function(k){return !!ensembleChannels[k];}).length+"/3 channels"+(sharedRoom?" + room":" (dry)");
+    }
+    function refreshEnsembleMix(){
+      if(!audioCtx)return;
+      try{
+        var style=typeof acousticPercussionStyle==="function"?acousticPercussionStyle():"basic";
+        if(style===ensembleMixStyle)return;
+        var target=ensembleStyleTrims[style]||ensembleStyleTrims.basic;
+        ["bass","guitar","drums"].forEach(function(key,i){
+          if(ensembleChannels[key])setChannelGainSmooth(ensembleChannels[key].trim,target[i]);
+        });
+        ensembleMixStyle=style;
+      }catch(err){console.warn("Circle ensemble style retained:",err.message);}
+    }
+    // A very small common pulse gesture, shared by musicians rather than
+    // independent random timing shifts. Keep rhythmic positions and harmonic
+    // boundaries unchanged, no tempo drift, click stays exactly on the grid.
+    function ensembleFeel(beat,fraction,beatSeconds,role){
+      var meter=Math.max(1,meterPulsesPerMeasure());
+      var pulse=((beat%meter)+meter)%meter;
+      var frac=Math.max(0,Math.min(.999,Number(fraction)||0));
+      var seconds=Number.isFinite(beatSeconds)&&beatSeconds>0?beatSeconds:0;
+      var cap=Math.min(.006,seconds*.012,seconds*(1-frac)*.12);
+      var down=pulse===0&&frac<.08;
+      var shared=frac<.08?(pulse%2===0?.08:.24):.32+.13*Math.sin((pulse+frac)*Math.PI);
+      var roleDelay=role==="guitar"?.40:role==="bass"?.18:0;
+      return {delay:Math.max(0,cap*(shared+roleDelay)),gain:down?1.035:frac>.08?.985:1.0};
     }
 
     function getAudioCtx() {
@@ -2896,7 +3042,7 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
         if (audioCtx.createDynamicsCompressor) {
           var limiter=audioCtx.createDynamicsCompressor();
           limiter.threshold.value=-12; limiter.knee.value=12;
-          limiter.ratio.value=3; limiter.attack.value=0.005; limiter.release.value=0.16;
+          limiter.ratio.value=2.5; limiter.attack.value=0.009; limiter.release.value=0.18;
           masterGain.connect(limiter); limiter.connect(audioCtx.destination);
         } else masterGain.connect(audioCtx.destination);
 
@@ -2905,31 +3051,13 @@ body.song-builder-view #songBuilderHost{flex:1 1 0;min-height:0}
         drumsChannelGain = audioCtx.createGain();
         clickChannelGain = audioCtx.createGain();
 
-        bassChannelGain.gain.value = 1;
-        chordsChannelGain.gain.value = 1;
-        drumsChannelGain.gain.value = 1;
-        clickChannelGain.gain.value = 1;
+        bassChannelGain.gain.value = calibratedMixerGain("bassFader");
+        chordsChannelGain.gain.value = calibratedMixerGain("chordsFader");
+        drumsChannelGain.gain.value = calibratedMixerGain("drumsFader");
+        clickChannelGain.gain.value = calibratedMixerGain("clickFader");
 
-        bassChannelGain.connect(masterGain);
-        chordsChannelGain.connect(masterGain);
-        // A quiet short stereo room, not a prerecorded music asset.
-        try {
-          var room = audioCtx.createConvolver(), wet=audioCtx.createGain();
-          var length=Math.floor(audioCtx.sampleRate*0.32);
-          var impulse=audioCtx.createBuffer(2,length,audioCtx.sampleRate);
-          var seed=97531;
-          for(var ch=0;ch<2;ch++){
-            var data=impulse.getChannelData(ch);
-            for(var i=Math.floor(audioCtx.sampleRate*0.013);i<length;i++){
-              seed=(Math.imul(seed,1664525)+1013904223)|0;
-              data[i]=((seed>>>0)/4294967296*2-1)*Math.pow(1-i/length,4);
-            }
-          }
-          room.buffer=impulse; wet.gain.value=0.10;
-          chordsChannelGain.connect(room);room.connect(wet);wet.connect(masterGain);
-        } catch(e) {}
-        drumsChannelGain.connect(masterGain);
-        clickChannelGain.connect(masterGain);
+        configureEnsembleMix(audioCtx);
+        refreshEnsembleMix();
 
         applyMixerLevels();
       }
@@ -3282,9 +3410,10 @@ function loadLegacyBassSamples(ctx) {
       var strength=(style==="funk"?0.72:style==="latin"?0.42:style==="jazz"?0.40:style==="walk"?0.56:0.62)
         +(down?0.18:onbeat?0.04:-0.10)+(root?0.06:-0.07)+(Math.random()-0.5)*0.12;
       var layer=Math.max(1,Math.min(4,Math.floor(strength*4)+1));
-      var delay=Math.min(0.007,beatSeconds*0.015,remaining*0.04)*(0.3+Math.random()*0.7);
+      var ensemble=ensembleFeel(beat,fraction,beatSeconds,"bass");
+      var delay=Math.min(0.007,remaining*0.04,ensemble.delay+Math.min(.0015,beatSeconds*.003)*Math.random());
       var duration=Math.max(0.045,Math.min(2.0,gap*beatSeconds*lengthRatio*(0.97+Math.random()*0.06),remaining-0.018-delay));
-      return {scope:scope,style:style,kind:kind,layer:layer,level:0.91+Math.random()*0.13,
+      return {scope:scope,style:style,kind:kind,layer:layer,level:(0.91+Math.random()*0.13)*ensemble.gain,
         delay:delay,duration:duration};
     }
     function bassRegisterMidi(midi,kind,scope){
@@ -3612,6 +3741,9 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       var voice=acousticPercussionVoice(kind,style,p),slot=acousticPercussionLayout.slots[voice];
       if(!slot)return false;
       var perf=acousticPercussionPerformance(voice,style,p),layer=perf.layer;
+      var ensemble=p.fill?{delay:0,gain:1}:ensembleFeel(p.beat||0,p.fraction||0,p.beatSeconds,"drums");
+      when+=ensemble.delay;
+      perf.gain*=ensemble.gain;
       var buf=acousticPercussionBanks.get(layer);
       if(!buf){
         layer=Array.from(acousticPercussionBanks.keys()).sort(function(a,b){return Math.abs(a-perf.layer)-Math.abs(b-perf.layer);})[0];
@@ -4142,7 +4274,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
         var whole = Math.floor(pos + 1e-9);
         if (whole !== beatInBar) continue;
         var fraction = pos - whole;
-        renderPercussionEvent(ctx, when + fraction * beatSeconds, kind,{beat:beatInBar%meterPulsesPerMeasure(),fraction:fraction});
+        renderPercussionEvent(ctx, when + fraction * beatSeconds, kind,{beat:beatInBar%meterPulsesPerMeasure(),fraction:fraction,beatSeconds:beatSeconds});
       }
     }
     function playMetronomeClick(ctx, when, accent) {
@@ -6152,6 +6284,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     function runChordAuditionScheduler() {
       if (!chordAuditionRunning || !chordAuditionInfo) return;
       var ctx = getAudioCtx();
+      refreshEnsembleMix();
       var beatSeconds = getTransportBeatSeconds();
       while (chordAuditionNextBeatTime < ctx.currentTime + chordAuditionScheduleAheadSec) {
         // A circle tap changes the graphics immediately, but harmony changes
@@ -7638,7 +7771,7 @@ function renderBrowserGrid() {
     }
 
     // Bass recovery is scoped to the current session; a reload retries recordings.
-    var circleAudioBuild = "audio-4.0";
+    var circleAudioBuild = "audio-6.0";
     var sampledBassFailed = false;
     var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", drums:"not yet played", error: "", beat: 0 };
     var circleAudioParams = new URLSearchParams(window.location.search);
@@ -7654,7 +7787,7 @@ function renderBrowserGrid() {
         document.body.appendChild(circleAudioDebugPanel);
       }
       circleAudioDebugPanel.textContent = "Circle "+circleAudioBuild+" | Beat "+circleAudioDiagnostics.beat+
-        " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+" | Drums: "+circleAudioDiagnostics.drums+
+        " | Bass: "+circleAudioDiagnostics.bass+" | Guitar: "+circleAudioDiagnostics.guitar+" | Drums: "+circleAudioDiagnostics.drums+" | Mix: "+ensembleMixState+" "+ensembleMixStyle+
         (circleAudioDiagnostics.error?"\n"+circleAudioDiagnostics.error:"");
     }
     function logAudioFailure(layer, err) {
@@ -7847,10 +7980,11 @@ function renderBrowserGrid() {
       var chop=profile.style==="chop";
       var flamenco=profile.style==="flamenco";
       var strong=beatNumber%meterPulsesPerMeasure()===0&&fraction<0.1;
-      var accent=(strong?1.10:up?0.84:1.0)*(0.94+Math.random()*0.12);
+      var ensemble=ensembleFeel(beatNumber,fraction,beatSeconds,"guitar");
+      var accent=(strong?1.10:up?0.84:1.0)*(0.94+Math.random()*0.12)*ensemble.gain;
       return {up:!pluck&&up,spread:pluck?0.007:chop?0.016:flamenco?0.048:0.035,
         duration:chop?Math.min(duration,beatSeconds*0.22):duration,
-        velocity:accent,style:profile.style,delay:Math.min(0.008,beatSeconds*0.018)*Math.random()};
+        velocity:accent,style:profile.style,delay:Math.min(0.008,duration*.1,ensemble.delay+Math.min(.0015,beatSeconds*.003)*Math.random())};
     }
 
     function renderGuitarChordEvent(ctx, voicing, duration, when, performance) {
@@ -8699,7 +8833,7 @@ function renderBrowserGrid() {
         var eventPulse = Math.floor(step / stepsPerPulse);
         if (eventPulse !== beatInMeasure) continue;
         var localStep = step % stepsPerPulse;
-        renderPercussionEvent(ctx, when + localStep * stepDuration, kind,{beat:beatInMeasure,fraction:localStep/stepsPerPulse});
+        renderPercussionEvent(ctx, when + localStep * stepDuration, kind,{beat:beatInMeasure,fraction:localStep/stepsPerPulse,beatSeconds:beatSeconds});
       }
     }
 
@@ -9249,6 +9383,7 @@ function renderBrowserGrid() {
     function runTransportScheduler() {
       if (!transportRunning) return;
       var ctx = getAudioCtx();
+      refreshEnsembleMix();
       var beatSeconds = getTransportBeatSeconds();
 
       while (transportNextBeatTime < ctx.currentTime + transportScheduleAheadSec) {
