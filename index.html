@@ -3177,7 +3177,7 @@ function loadLegacyGuitarSamples(ctx) {
     ];
     var bassSampleBuffers = new Map();
     var bassSamplesPromise = null;
-function loadBassSamples(ctx) {
+function loadLegacyBassSamples(ctx) {
       if (bassSampleBuffers.size === BASS_SAMPLE_DEFS.length) {
         return Promise.resolve(true);
       }
@@ -3201,6 +3201,161 @@ function loadBassSamples(ctx) {
       });
 
       return bassSamplesPromise;
+    }
+
+    // ---------- Stage 3: expressive acoustic upright bass ----------
+    // Karoryfer Meatbass (CC0): ten pitch centers, four real dynamics and
+    // four individual round-robin plucks per center/layer.
+    var uprightCenters=[27,30,33,36,39,42,45,48,51,54];
+    var uprightSlot=2.2,uprightGuard=0.025,uprightContent=2.05;
+    var uprightBanks=new Map(),uprightLoadPromise=null,uprightLoadAttempted=false;
+    var bassLoadPromise=null;
+    var bassPerformanceState={transport:{lastMidi:null,rounds:{}},audition:{lastMidi:null,rounds:{}}};
+    function resetBassPerformance(scope){
+      if(bassPerformanceState)bassPerformanceState[scope]={lastMidi:null,rounds:{}};
+    }
+    function loadUprightBank(ctx,layer){
+      if(uprightBanks.has(layer))return Promise.resolve(true);
+      var controller=typeof AbortController==="function"?new AbortController():null;
+      var timer=controller?setTimeout(function(){controller.abort();},12000):null;
+      var options={cache:"force-cache"};if(controller)options.signal=controller.signal;
+      return fetch("samples/upright/bass-v"+layer+".m4a",options).then(function(r){
+        if(!r.ok)throw new Error("HTTP "+r.status);
+        return r.arrayBuffer();
+      }).then(function(ab){
+        if(ab.byteLength<10000)throw new Error("Incomplete upright bank");
+        return ctx.decodeAudioData(ab);
+      }).then(function(buffer){
+        if(!buffer||buffer.duration<uprightCenters.length*4*uprightSlot-0.1)throw new Error("Truncated upright bank");
+        uprightBanks.set(layer,buffer);return true;
+      }).catch(function(err){
+        console.warn("Circle upright bass bank unavailable:",layer,err.message);return false;
+      }).finally(function(){if(timer!==null)clearTimeout(timer);});
+    }
+    function loadUprightBanks(ctx){
+      if(uprightLoadPromise)return uprightLoadPromise;
+      if(uprightLoadAttempted)return Promise.resolve(uprightBanks.size>0);
+      uprightLoadAttempted=true;
+      // Probe the most frequently used middle layer; avoid repeated 404s in
+      // standalone Dropbox previews with no new samples.
+      uprightLoadPromise=loadUprightBank(ctx,2).then(function(ok){
+        if(!ok)return false;
+        return Promise.all([1,3,4].map(function(layer){return loadUprightBank(ctx,layer);}))
+          .then(function(){return uprightBanks.size>0;});
+      }).finally(function(){uprightLoadPromise=null;});
+      return uprightLoadPromise;
+    }
+    function loadBassSamples(ctx){
+      if(bassLoadPromise)return bassLoadPromise;
+      bassLoadPromise=loadUprightBanks(ctx).then(function(ok){
+        return ok?true:loadLegacyBassSamples(ctx);
+      }).finally(function(){bassLoadPromise=null;});
+      return bassLoadPromise;
+    }
+
+    function bassProfile(){
+      var s=document.getElementById("bassPatternSelect"),opt=selectedOptionFor(s);
+      var label=opt?opt.textContent.trim():"",group=opt&&opt.parentElement?opt.parentElement.label||"":"";
+      var style=/walking|country walk/i.test(label)?"walk":
+        /bossa|samba|tumbao|tresillo|latin|rumba|tango/i.test(label)||/Latin|Son Cubano|Flamenco/.test(group)?"latin":
+        /funk|motown|soul/i.test(label)||group==="Funk"?"funk":
+        /reggae/i.test(label)||group==="Reggae"?"reggae":
+        /two.feel|charleston|jazz/i.test(label)||group==="Jazz"?"jazz":"roots";
+      return style;
+    }
+    function bassNextEventGap(events,index,cycle){
+      var at=events[index].beat,next=Infinity;
+      events.forEach(function(event){
+        if(cycle>0&&(event.beat<0||event.beat>=cycle))return;
+        var d=event.beat-at;
+        if(d>1e-6)next=Math.min(next,d);
+        else if(cycle>0&&d+cycle>1e-6)next=Math.min(next,d+cycle);
+      });
+      return Number.isFinite(next)&&next>0?next:1;
+    }
+    function bassEventPerformance(style,kind,beat,fraction,beatSeconds,gap,remaining,scope){
+      var down=beat%meterPulsesPerMeasure()===0&&fraction<0.1;
+      var onbeat=fraction<0.1,root=kind==="R"||kind==="N";
+      var lengthRatio={walk:0.94,jazz:0.91,latin:0.83,funk:0.54,reggae:0.91,roots:0.78}[style]||0.78;
+      if(style==="latin"&&!onbeat)lengthRatio*=0.88;
+      if(kind==="N")lengthRatio=0.94;
+      var strength=(style==="funk"?0.72:style==="latin"?0.42:style==="jazz"?0.40:style==="walk"?0.56:0.62)
+        +(down?0.18:onbeat?0.04:-0.10)+(root?0.06:-0.07)+(Math.random()-0.5)*0.12;
+      var layer=Math.max(1,Math.min(4,Math.floor(strength*4)+1));
+      var delay=Math.min(0.007,beatSeconds*0.015,remaining*0.04)*(0.3+Math.random()*0.7);
+      var duration=Math.max(0.045,Math.min(2.0,gap*beatSeconds*lengthRatio*(0.97+Math.random()*0.06),remaining-0.018-delay));
+      return {scope:scope,style:style,kind:kind,layer:layer,level:0.91+Math.random()*0.13,
+        delay:delay,duration:duration};
+    }
+    function bassRegisterMidi(midi,kind,scope){
+      var state=bassPerformanceState[scope]||bassPerformanceState.transport;
+      var pc=((midi%12)+12)%12,root=kind==="R"||kind==="N";
+      var target=root?36:40,best=null,score=Infinity;
+      for(var n=28;n<=52;n++){
+        if(n%12!==pc)continue;
+        var val=Math.abs(n-target)*(root?0.86:0.48)+Math.max(0,31-n)*0.65+
+          (state.lastMidi===null?0:Math.abs(n-state.lastMidi)*(root?0.32:0.85));
+        if(val<score){best=n;score=val;}
+      }
+      return best===null?midi:best;
+    }
+    function uprightPick(midi,layer,scope){
+      if(!uprightBanks.size)return null;
+      var state=bassPerformanceState[scope]||bassPerformanceState.transport;
+      var centerIndex=0;
+      for(var i=1;i<uprightCenters.length;i++){
+        if(Math.abs(midi-uprightCenters[i])<Math.abs(midi-uprightCenters[centerIndex]))centerIndex=i;
+      }
+      var center=uprightCenters[centerIndex];
+      if(Math.abs(center-midi)>2)return null;
+      var bestLayer=null;
+      uprightBanks.forEach(function(_buffer,available){
+        if(bestLayer===null||Math.abs(available-layer)<Math.abs(bestLayer-layer))bestLayer=available;
+      });
+      if(bestLayer===null)return null;
+      var last=state.rounds[center];
+      // Rotate real takes even when the velocity layer changes.
+      var rr=last===undefined?Math.floor(Math.random()*4):(last+1)%4;
+      state.rounds[center]=rr;
+      return {center:center,layer:bestLayer,rr:rr,buffer:uprightBanks.get(bestLayer),slot:centerIndex*4+rr};
+    }
+    function playUprightBassTone(ctx,midi,duration,when,performance){
+      if(!uprightBanks.size)return false;
+      var p=performance||{scope:"transport",kind:"R",layer:2,level:1,delay:0,duration:duration};
+      var scope=p.scope||"transport";
+      var pitched=bassRegisterMidi(midi,p.kind,scope);
+      var take=uprightPick(pitched,p.layer,scope);
+      if(!take)return false;
+      var src=null,gain=null;
+      try{
+        src=ctx.createBufferSource();gain=ctx.createGain();src.buffer=take.buffer;
+        var rate=Math.pow(2,(pitched-take.center)/12);
+        src.playbackRate.value=rate;
+        var onset=when+p.delay;
+        var length=Math.min(uprightContent/rate-0.025,Math.max(0.045,p.duration||duration||0.3));
+        var fade=Math.min(0.084,length*0.22);
+        var level=0.32*p.level;
+        gain.gain.setValueAtTime(level,onset);
+        gain.gain.setValueAtTime(level,onset+length-fade);
+        gain.gain.linearRampToValueAtTime(0.0001,onset+length);
+        src.connect(gain);gain.connect(audioOutputForRole("bass",ctx));
+        src.start(onset,take.slot*uprightSlot+uprightGuard,Math.min(uprightContent,(length+0.012)*rate));
+        src.stop(onset+length+0.012);
+        var item={osc:src,gain:gain,ctx:ctx};progressionOscillators.push(item);
+        src.onended=function(){
+          var ix=progressionOscillators.indexOf(item);if(ix!==-1)progressionOscillators.splice(ix,1);
+          try{src.disconnect();gain.disconnect();}catch(e){}
+        };
+        (bassPerformanceState[scope]||bassPerformanceState.transport).lastMidi=pitched;
+        if(typeof circleAudioDiagnostics!=="undefined")circleAudioDiagnostics.bass="upright "+uprightBanks.size+"/4";
+        return true;
+      }catch(err){
+        if(src){try{src.stop();}catch(e){}try{src.disconnect();}catch(e){}}
+        if(gain){try{gain.disconnect();}catch(e){}}
+        uprightBanks.delete(take.layer);
+        if(typeof logAudioFailure==="function")logAudioFailure("Upright bass",err);
+        return false;
+      }
     }
 
     function nearestBassSample(midi) {
@@ -4025,7 +4180,9 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       if (!info || !info.midiNotes || !info.midiNotes.length) return 48;
 
       var midi;
-      if (kind === "3" && info.midiNotes.length > 1) midi = info.midiNotes[1] - 12;
+      // Honor the explicitly chosen slash bass for the root/anticipation event.
+      if ((kind==="R"||kind==="N") && info.songSlashBass && PC_MAP[info.songSlashBass]!=null) midi=48+PC_MAP[info.songSlashBass];
+      else if (kind === "3" && info.midiNotes.length > 1) midi = info.midiNotes[1] - 12;
       else if (kind === "5" && info.midiNotes.length > 2) midi = info.midiNotes[2] - 12;
       else midi = info.midiNotes[0] - 12;
 
@@ -5803,6 +5960,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
       }
       chordAuditionRunning = false;
       resetGuitarPerformance("audition");
+      resetBassPerformance("audition");
       chordAuditionInfo = null;
       chordAuditionPendingInfo = null;
       chordAuditionChordKey = null;
@@ -5830,6 +5988,7 @@ function fetchAndDecodePercussionSample(ctx, urls) {
     function scheduleAuditionBassBeat(ctx, when, beatNumber, beatSeconds) {
       if (!chordAuditionInfo) return;
       var events = selectedBassPatternEvents();
+      var style=bassProfile();
       var beatsForChord = meterPulsesPerMeasure();
       var beatInChord = ((beatNumber % beatsForChord) + beatsForChord) % beatsForChord;
 
@@ -5842,7 +6001,9 @@ function fetchAndDecodePercussionSample(ctx, urls) {
           var noteWhen = when + fraction * beatSeconds;
           var remaining = (beatsForChord - pos) * beatSeconds;
           var dur = Math.max(0.07, Math.min(beatSeconds * 0.72, remaining - 0.025));
-          renderBassEvent(ctx, bassMidiForKind(chordAuditionInfo, events[i].kind), dur, noteWhen);
+          var perf=bassEventPerformance(style,events[i].kind,beatNumber,fraction,beatSeconds,
+            bassNextEventGap(events,i,meterPulsesPerMeasure()),remaining,"audition");
+          renderBassEvent(ctx, bassMidiForKind(chordAuditionInfo, events[i].kind), dur, noteWhen,perf);
         }
       }
     }
@@ -7362,7 +7523,7 @@ function renderBrowserGrid() {
     }
 
     // Bass recovery is scoped to the current session; a reload retries recordings.
-    var circleAudioBuild = "audio-2.0";
+    var circleAudioBuild = "audio-3.0";
     var sampledBassFailed = false;
     var circleAudioDiagnostics = { bass: "not yet played", guitar:"not yet played", error: "", beat: 0 };
     var circleAudioParams = new URLSearchParams(window.location.search);
@@ -7387,8 +7548,12 @@ function renderBrowserGrid() {
       circleAudioDiagnostics.error=message;
       updateAudioDiagnostics();
     }
-    function renderBassEvent(ctx, midi, duration, when) {
+    function renderBassEvent(ctx, midi, duration, when, performance) {
       if (midi == null || !Number.isFinite(midi)) return;
+      if (!forceSynthBass) {
+        try { if(playUprightBassTone(ctx,midi,duration,when,performance))return; }
+        catch(err){logAudioFailure("Upright bass",err);}
+      }
       if (!forceSynthBass && !sampledBassFailed) {
         try {
           if (playSampledBassTone(ctx, midi, duration, when)) {
@@ -8710,6 +8875,7 @@ function renderBrowserGrid() {
 
       var events = selectedBassPatternEvents();
       if (!events.length) return;
+      var style=bassProfile();
 
       var info = progressionChordInfo(getSelectedProgression(), position.chordIndex);
       if (!info || !info.midiNotes || (!info.midiNotes.length && info.builderBassInterval==null)) return;
@@ -8746,11 +8912,14 @@ function renderBrowserGrid() {
           }
           var bassMidi=bassMidiForKind(bassInfo,bassKind);
           if(bassMidi===null)continue;
+          var perf=bassEventPerformance(style,events[i].kind,beatNumber,fraction,beatSeconds,
+            bassNextEventGap(events,i,cycleBeats||meterPulsesPerMeasure()),remaining,"transport");
           renderBassEvent(
             ctx,
             bassMidi,
             bassDur,
-            noteWhen
+            noteWhen,
+            perf
           );
         }
       }
@@ -8993,6 +9162,7 @@ function renderBrowserGrid() {
 
       resetHarmonyHold();
       resetGuitarPerformance("transport");
+      resetBassPerformance("transport");
       transportRunning = true;
       transportBeatNumber = 0;
       transportVisualBeats = [];
